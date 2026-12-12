@@ -2870,8 +2870,7 @@ impl MessageHandler {
         let pool_id_bytes: Vec<u8> = self
             .pool_registry
             .get_pool_for_connection(connection_id)
-            .map(|pool| pool.id.0.as_bytes().to_vec())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |pool| pool.id.0.as_bytes().to_vec());
 
         // Create the responder and process the client's init message.
         let responder = HandshakeResponder::new(&self.host_identity, pool_id_bytes);

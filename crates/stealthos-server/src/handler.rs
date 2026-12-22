@@ -63,6 +63,31 @@ fn sanitize_display_name(name: &str) -> String {
     sanitized
 }
 
+/// Longest piece of a client's own text in a log line.
+const MAX_LOGGED_TEXT: usize = 64;
+
+/// A client's text for the log: short, on one line, and only what an ID or a
+/// reason is made of. A client may send megabytes.
+fn for_log(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_LOGGED_TEXT)
+        .collect()
+}
+
+/// Longest proof or nonce in a join request. The relay only hands them to the
+/// host; today's clients send up to 88 characters.
+const MAX_JOIN_PROOF_LEN: usize = 1024;
+
+/// Decode base64 that must be exactly `N` bytes.
+fn decode_exact<const N: usize>(text: &str) -> Option<[u8; N]> {
+    // Before decoding: the text can be as long as a message.
+    if text.len() > N.div_ceil(3) * 4 {
+        return None;
+    }
+    Base64::decode_vec(text).ok()?.try_into().ok()
+}
+
 /// Maximum number of pending join requests per pool. Prevents a single
 /// attacker from flooding the pending-joins map for all pools by restricting
 /// how many unresolved join requests each pool can have simultaneously.
@@ -383,7 +408,15 @@ impl MessageHandler {
                 }
             }
 
-            serde_json::from_str(raw_message).map_err(|e| anyhow::anyhow!("invalid frame: {e}"))?
+            // The parser's own message quotes what the client sent, in full.
+            serde_json::from_str(raw_message).map_err(|e| {
+                anyhow::anyhow!(
+                    "invalid frame: {:?} error at line {} column {}",
+                    e.classify(),
+                    e.line(),
+                    e.column()
+                )
+            })?
         };
 
         self.dispatch(connection_id, remote_addr, frame).await
@@ -1466,13 +1499,46 @@ impl MessageHandler {
             warn!(
                 connection = %connection_id,
                 remote = %remote_addr,
-                token = %token_id,
                 "join request rate limited: {e}"
             );
 
             let error_frame = ServerFrame::Error {
                 code: 429,
                 message: "rate limited".to_owned(),
+            };
+            self.send_to_connection(connection_id, &error_frame)?;
+            return Ok(());
+        }
+
+        // SECURITY: What is kept, logged and handed to the host has a size.
+        // The key names the pending request below, so any other text would
+        // stay in memory until the host answers, at up to a whole message.
+        let Some(token_id_raw) = decode_exact::<16>(&token_id) else {
+            warn!(
+                connection = %connection_id,
+                "join request: token_id is not 16 bytes of base64"
+            );
+            let error_frame = ServerFrame::Error {
+                code: 404,
+                message: "invitation not found or expired".to_owned(),
+            };
+            self.send_to_connection(connection_id, &error_frame)?;
+            return Ok(());
+        };
+        if decode_exact::<32>(&client_public_key).is_none()
+            || proof.len() > MAX_JOIN_PROOF_LEN
+            || nonce.len() > MAX_JOIN_PROOF_LEN
+        {
+            warn!(
+                connection = %connection_id,
+                key_len = client_public_key.len(),
+                proof_len = proof.len(),
+                nonce_len = nonce.len(),
+                "join request: malformed key, proof or nonce"
+            );
+            let error_frame = ServerFrame::Error {
+                code: 400,
+                message: "malformed join request".to_owned(),
             };
             self.send_to_connection(connection_id, &error_frame)?;
             return Ok(());
@@ -1571,22 +1637,8 @@ impl MessageHandler {
             "join request received, forwarding to host"
         );
 
-        // Look up which pool this token belongs to by scanning all pools.
-        // The token_id is base64-encoded; decode to the 16-byte form.
-        let token_id_bytes = Base64::decode_vec(&token_id).ok();
-        let target: Option<([u8; 16], Arc<Pool>, PoolId)> = if let Some(ref id_bytes) =
-            token_id_bytes
-            && id_bytes.len() == 16
-        {
-            let mut tid = [0u8; 16];
-            tid.copy_from_slice(id_bytes);
-            self.find_pool_for_token(&tid)
-                .map(|(pool, pool_id)| (tid, pool, pool_id))
-        } else {
-            None
-        };
-
-        let Some((token_id_raw, pool, pool_id)) = target else {
+        // Look up which pool this token belongs to.
+        let Some((pool, pool_id)) = self.find_pool_for_token(&token_id_raw) else {
             warn!(
                 connection = %connection_id,
                 token = %token_id,
@@ -2121,7 +2173,7 @@ impl MessageHandler {
         let Some((_, pending)) = pending else {
             warn!(
                 connection = %connection_id,
-                client_pk = %client_public_key,
+                client_pk = %for_log(&client_public_key),
                 "no pending join request for this client"
             );
             return Ok(());
@@ -2130,7 +2182,7 @@ impl MessageHandler {
         if approved {
             info!(
                 connection = %connection_id,
-                client_pk = %client_public_key,
+                client_pk = %for_log(&client_public_key),
                 "join approved by host"
             );
 
@@ -2149,7 +2201,7 @@ impl MessageHandler {
                 _ => {
                     warn!(
                         connection = %connection_id,
-                        client_pk = %client_public_key,
+                        client_pk = %for_log(&client_public_key),
                         "join approval failed: client public key is not valid base64 or wrong length"
                     );
                     let error_frame = ServerFrame::Error {
@@ -2174,7 +2226,7 @@ impl MessageHandler {
             if let Err(e) = pool.try_consume_invitation(&pending.token_id) {
                 info!(
                     connection = %connection_id,
-                    client_pk = %client_public_key,
+                    client_pk = %for_log(&client_public_key),
                     "join approval refused, the invitation can no longer be used: {e}"
                 );
                 let reject_frame = ServerFrame::JoinRejected {
@@ -2283,8 +2335,8 @@ impl MessageHandler {
         } else {
             info!(
                 connection = %connection_id,
-                client_pk = %client_public_key,
-                reason = reason.as_deref().unwrap_or("none"),
+                client_pk = %for_log(&client_public_key),
+                reason = %for_log(reason.as_deref().unwrap_or("none")),
                 "join rejected by host"
             );
 
@@ -2483,8 +2535,8 @@ impl MessageHandler {
 
         info!(
             connection = %connection_id,
-            peer = %peer_id,
-            reason = %reason,
+            peer = %for_log(&peer_id),
+            reason = %for_log(&reason),
             "kicking peer from pool"
         );
 
@@ -2538,7 +2590,7 @@ impl MessageHandler {
                 .is_some_and(|key| pool.revoke_peer_approval(&key));
             warn!(
                 connection = %connection_id,
-                peer = %target_peer_id,
+                peer = %for_log(&target_peer_id.0),
                 approval_revoked = revoked,
                 "peer not found in pool"
             );
@@ -2653,7 +2705,7 @@ impl MessageHandler {
 
         info!(
             connection = %connection_id,
-            token = %token_id,
+            token = %for_log(&token_id),
             "revoking invitation"
         );
 
@@ -4498,6 +4550,96 @@ mod tests {
         // Drain test-side noise.
         let _ = drain_frames(&mut h.host_rx);
         let _ = drain_frames(&mut h.guest_rx);
+    }
+
+    // ── What a stranger can make the relay keep ────────────────────────
+
+    fn join_request(token_id: &str, key: &str, proof: &str, nonce: &str) -> ServerFrame {
+        ServerFrame::JoinRequest {
+            token_id: token_id.to_owned(),
+            proof: proof.to_owned(),
+            timestamp: chrono::Utc::now().timestamp(),
+            nonce: nonce.to_owned(),
+            client_public_key: key.to_owned(),
+            display_name: "Newcomer".to_owned(),
+            pow_solution: None,
+        }
+    }
+
+    /// The code of the one error a join request gets.
+    async fn join_error(h: &Harness, conn: u64, frame: &ServerFrame) -> u32 {
+        let conn = ConnectionId(conn);
+        let mut rx = register_connection(&h.handler, conn);
+        dispatch_rejoin(&h.handler, conn, frame).await;
+        match drain_frames(&mut rx).as_slice() {
+            [Some(ServerFrame::Error { code, .. })] => *code,
+            other => panic!("expected one error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_request_is_only_kept_with_fields_of_their_size() {
+        let mut h = setup_harness();
+        let token_id = [0x31_u8; 16];
+        seed_invitation(&h, token_id, 300, 1);
+        let token = Base64::encode_string(&token_id);
+        let (_id, _pk, key) = fresh_identity();
+        let proof = Base64::encode_string(&[7u8; 32]);
+        // A nonce may be a signature.
+        let nonce = Base64::encode_string(&[7u8; 64]);
+        let long = "A".repeat(1_900_000);
+        let short_key = Base64::encode_string(&[7u8; 31]);
+
+        // 428: solve the proof of work and ask again.
+        let good = join_request(&token, &key, &proof, &nonce);
+        assert_eq!(join_error(&h, 300, &good).await, 428);
+
+        for (conn, code, frame) in [
+            (301, 400, join_request(&token, &long, &proof, &nonce)),
+            (302, 400, join_request(&token, &short_key, &proof, &nonce)),
+            (303, 400, join_request(&token, &key, &long, &nonce)),
+            (304, 400, join_request(&token, &key, &proof, &long)),
+            (305, 404, join_request(&long, &key, &proof, &nonce)),
+        ] {
+            assert_eq!(join_error(&h, conn, &frame).await, code, "{conn}");
+        }
+        assert!(h.handler.pending_joins.is_empty());
+        assert_eq!(h.handler.pending_pow_challenges.len(), 1);
+        assert!(drain_frames(&mut h.host_rx).is_empty());
+    }
+
+    /// The error ends up in the log.
+    #[tokio::test]
+    async fn an_unreadable_message_is_not_quoted() {
+        let h = setup_harness();
+        let text = "secret".repeat(300_000);
+        for raw in [
+            format!(r#"{{"frame_type":"{text}","data":{{}}}}"#),
+            format!(r#"{{"frame_type":"ack","data":{{"sequence":"{text}"}}}}"#),
+            text.clone(),
+        ] {
+            let error = h
+                .handler
+                .handle_message(
+                    ConnectionId(300),
+                    SocketAddr::from(([127, 0, 0, 1], 0)),
+                    &raw,
+                )
+                .await
+                .expect_err("not a frame")
+                .to_string();
+            assert!(error.starts_with("invalid frame") && error.len() < 100);
+            assert!(!error.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn a_clients_text_is_short_and_on_one_line_in_the_log() {
+        assert_eq!(
+            for_log("bye\n2026 WARN \u{1b}[31mfake"),
+            "bye2026 WARN [31mfake"
+        );
+        assert_eq!(for_log(&"é".repeat(1_000_000)).chars().count(), 64);
     }
 
     // ── What a link is worth ───────────────────────────────────────────

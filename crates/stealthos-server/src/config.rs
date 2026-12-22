@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use stealthos_core::ratelimit::RateLimitConfig;
-use stealthos_transport::BudgetLimit;
+use stealthos_transport::{BudgetLimit, TrustedProxy};
 
 /// Top-level server configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub struct ServerConfig {
     pub logging: LogSection,
     #[serde(default)]
     pub rate_limit: RateLimitSection,
+    #[serde(default)]
+    pub trusted_proxy: TrustedProxySection,
     #[serde(default)]
     pub tunnel: TunnelSection,
 }
@@ -216,6 +218,19 @@ pub struct RateLimitSection {
     /// Duration in seconds an IP stays blocked after exceeding limits.
     #[serde(default = "default_block_duration")]
     pub block_duration_secs: u64,
+}
+
+/// A proxy in front of the relay that states the client's address in a header.
+/// Off while both are empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrustedProxySection {
+    /// Addresses the proxy connects from, single or as CIDR. The header is
+    /// ignored from anyone else.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Name of the header, such as `CF-Connecting-IP`.
+    #[serde(default)]
+    pub header: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -464,6 +479,18 @@ impl RateLimitSection {
     }
 }
 
+impl TrustedProxySection {
+    /// The proxy to trust, or `None` when there is none.
+    pub fn to_trusted_proxy(&self) -> anyhow::Result<Option<TrustedProxy>> {
+        if self.addresses.is_empty() && self.header.is_empty() {
+            return Ok(None);
+        }
+        TrustedProxy::new(&self.addresses, &self.header)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("trusted_proxy: {e}"))
+    }
+}
+
 impl TransportSection {
     /// Convert to a pair of optional [`PathBuf`] values for the transport layer.
     pub fn tls_paths(&self) -> (Option<PathBuf>, Option<PathBuf>) {
@@ -591,6 +618,16 @@ impl ServerConfig {
         }
         if let Ok(v) = std::env::var("STEALTH_LOGGING__FORMAT") {
             self.logging.format = v;
+        }
+        if let Ok(v) = std::env::var("STEALTH_TRUSTED_PROXY__ADDRESSES") {
+            self.trusted_proxy.addresses = v
+                .split(',')
+                .map(|address| address.trim().to_owned())
+                .filter(|address| !address.is_empty())
+                .collect();
+        }
+        if let Ok(v) = std::env::var("STEALTH_TRUSTED_PROXY__HEADER") {
+            self.trusted_proxy.header = v;
         }
         if let Ok(v) = std::env::var("STEALTH_RATE_LIMIT__CONNECTIONS_PER_MINUTE")
             && let Ok(n) = v.parse()
@@ -766,6 +803,21 @@ mod tests {
     fn the_default_budget_is_the_transports() {
         let budget = RateLimitSection::default().connection_budget();
         assert_eq!(budget, BudgetLimit::default());
+    }
+
+    #[test]
+    fn no_proxy_is_trusted_unless_both_settings_say_so() {
+        let parse = |toml: &str| toml::from_str::<ServerConfig>(toml).unwrap().trusted_proxy;
+        let defaults: ServerConfig = toml::from_str(&repo_file("config/default.toml")).unwrap();
+        assert!(defaults.trusted_proxy.to_trusted_proxy().unwrap().is_none());
+        assert!(parse("").to_trusted_proxy().unwrap().is_none());
+
+        let both = parse("[trusted_proxy]\naddresses = [\"10.0.0.7\"]\nheader = \"X-Real-IP\"");
+        assert!(both.to_trusted_proxy().unwrap().is_some());
+        for half in ["addresses = [\"10.0.0.7\"]", "header = \"X-Real-IP\""] {
+            let half = parse(&format!("[trusted_proxy]\n{half}"));
+            assert!(half.to_trusted_proxy().is_err());
+        }
     }
 
     #[test]

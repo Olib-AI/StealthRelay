@@ -133,7 +133,8 @@ sequenceDiagram
 - **Per-IP rate limiting** - Connection rate, message rate, and failed authentication tracking with IPv6 /48 normalization
 - **Per-connection budget** - Bytes and messages per second for everyone, members of a pool included; a connection above it is slowed down first and closed if it keeps going, without the others noticing
 - **Nothing kept for absent members** - A message goes to who is connected; what waits for a slow reader is limited in bytes
-- **Progressive blocking** - IPs exceeding limits are blocked for configurable durations (default 10 minutes)
+- **Progressive blocking** - A connection that fails to sign in five times is closed and its IP is blocked for a configurable duration (default 10 minutes). The host the server is bound to proves its key and is never locked out by what others do
+- **Trusted proxy** - Behind a proxy, limits can count clients by the address the proxy states, taken from that proxy only
 - **JSON depth bomb defense** - Recursive nesting in `SessionResumed` frames is structurally prevented by using flat `BufferedRelayedMessage` types
 - **2 MiB message cap** - Oversized WebSocket messages are rejected before processing, and clients are told the limit when they enter a pool
 - **Connection registry cleanup** - Connections are properly unregistered on disconnect, preventing `active_count` drift from blocking new connections
@@ -207,7 +208,7 @@ Challenges include a timestamp to prevent pre-computation and are verified withi
 |-------|---------|-------|
 | Connection rate | 30/min | Per-IP (IPv6 /48 normalized) |
 | Message rate | 60/sec | Per-connection |
-| Failed auth | 5 attempts | Per-IP, then blocked |
+| Failed auth | 5 attempts | Per-connection, then closed; per-IP, then blocked. The bound host is exempt from the block once it signs in with its key |
 | Block duration | 10 min | Per-IP |
 
 ### Session Tokens
@@ -375,7 +376,37 @@ docker compose -f docker/docker-compose.yml \
                -f docker/docker-compose.cloudflared.yml up -d
 ```
 
-The overlay removes the public WebSocket port binding - all traffic flows through the tunnel. Your relay will be available at `wss://your-tunnel-hostname`.
+The overlay removes the public WebSocket port binding - all traffic flows through the tunnel. Your relay will be available at `wss://your-tunnel-hostname`. As the tunnel's service enter `http://stealth-relay:9090`.
+
+The overlay also gives `cloudflared` a fixed address on a network of its own and names it as the [trusted proxy](#behind-a-proxy), so that limits count people and not the tunnel. If `10.213.77.0/29` is taken, set `STEALTH_TUNNEL_NET` in `docker/.env`.
+
+### Behind a Proxy
+
+Behind a proxy every connection reaches the relay from the proxy's address, so the limits per IP count everybody as one. Someone who fails to sign in five times then stops everybody from claiming or recovering the server for ten minutes, and someone who floods it from outside a pool stops others from joining. Members inside a pool and the host the server is bound to are not affected. (Wrong claim codes are also counted for the server as a whole: after three, nobody can claim it for ten minutes, proxy or not.)
+
+To count clients again, name the proxy's address and the header in which it states the client's:
+
+```toml
+[trusted_proxy]
+addresses = ["127.0.0.1"]     # as the relay sees it; single addresses or CIDR
+header = "CF-Connecting-IP"
+```
+
+or set `STEALTH_TRUSTED_PROXY__ADDRESSES` (comma-separated) and `STEALTH_TRUSTED_PROXY__HEADER`. It is off by default. The header is ignored from any other address, because everybody can send one. If the header holds several addresses, the last one counts. The log keeps showing the proxy's address, not the client's.
+
+**Only name addresses that nobody but the proxy can connect from.** Whoever can connect from them chooses the address the limits see.
+
+| Where | Header | Address to trust |
+|-------|--------|------------------|
+| Docker with the Cloudflare Tunnel overlay | `CF-Connecting-IP` | Already set |
+| `cloudflared` on the same machine | `CF-Connecting-IP` | `127.0.0.1`, and `::1` if it connects there |
+| nginx, Caddy, Traefik | The one you make it set itself, such as `X-Real-IP` | The proxy's own |
+| Fly.io | [`Fly-Client-IP`](https://fly.io/docs/networking/request-headers/) | Not documented by Fly |
+| Railway | [`X-Real-IP`](https://docs.railway.com/networking/public-networking/specs-and-limits) | Not documented by Railway |
+| DigitalOcean App Platform | `do-connecting-ip` | Not documented by DigitalOcean |
+| Render | Not documented by Render | Not documented by Render |
+
+The templates for the last four leave the setting off, since a guess could trust strangers. The address a connection comes from is the `remote_addr` in the relay's log; if you name it, check that it stays the same and that others cannot connect from it.
 
 ### Native TLS
 
@@ -392,10 +423,13 @@ All configuration values can be overridden with environment variables using the 
 | `STEALTH_LOGGING__LEVEL` | `STEALTH_LOG_LEVEL` | Log filter directive |
 | `STEALTH_LOGGING__FORMAT` | `STEALTH_LOG_FORMAT` | Output format (`json` or `pretty`) |
 | `STEALTH_CRYPTO__KEY_DIR` | - | Host identity key directory |
+| `STEALTH_TRUSTED_PROXY__ADDRESSES` | - | Addresses of a [proxy in front of the relay](#behind-a-proxy), comma-separated |
+| `STEALTH_TRUSTED_PROXY__HEADER` | - | Header in which that proxy states the client's address |
 | `STEALTH_TUNNEL__ENABLED` | - | Enable/disable the VPN-like tunnel-exit gateway (default `false`) |
 | - | `STEALTH_WS_PORT` | Host-side WebSocket port mapping |
 | - | `STEALTH_METRICS_PORT` | Host-side metrics port mapping |
 | - | `CLOUDFLARED_TOKEN` | Cloudflare Tunnel token |
+| - | `STEALTH_TUNNEL_NET` | First three numbers of the network between `cloudflared` and the relay (default `10.213.77`) |
 
 ## Configuration
 
@@ -447,8 +481,15 @@ See [`config/default.toml`](config/default.toml) for the annotated configuration
 | `rate_limit.messages_per_second` | `500` | Maximum messages per second from one IP outside a pool: claiming, signing in, asking to join |
 | `rate_limit.connection_messages_per_second` | `3000` | Messages per second one connection may send, members of a pool included. Whoever sends more is read more slowly, and disconnected after going over for 30 seconds; nobody else is affected. The tunnel gets eight times as much and is only slowed. `0` for no limit |
 | `rate_limit.connection_bytes_per_second` | `8388608` | The same in bytes (8 MiB). A video call with 15 others takes about 2.5 MB |
-| `rate_limit.max_failed_auth` | `5` | Maximum failed authentication attempts per IP before temporary block |
+| `rate_limit.max_failed_auth` | `5` | Failed attempts to sign in, claim or recover after which a connection is closed, and an IP is blocked for a while |
 | `rate_limit.block_duration_secs` | `600` | Duration in seconds an IP stays blocked after exceeding limits (10 min) |
+
+### Trusted Proxy
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `trusted_proxy.addresses` | `[]` | Addresses the [proxy in front of the relay](#behind-a-proxy) connects from, single or as CIDR |
+| `trusted_proxy.header` | empty | Header in which it states the client's address. Both have to be set, or neither |
 
 ### Tunnel Exit (VPN-like)
 

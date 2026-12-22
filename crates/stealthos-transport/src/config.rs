@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::budget::BudgetLimit;
+use crate::remote_addr::TrustedProxy;
 
 /// Configuration for the WebSocket transport layer.
 #[derive(Debug, Clone)]
@@ -45,6 +46,9 @@ pub struct TransportConfig {
     /// Until then it is only read more slowly.
     pub over_budget_timeout: Duration,
 
+    /// The proxy whose word on a client's address counts, if there is one.
+    pub trusted_proxy: Option<TrustedProxy>,
+
     /// Optional path to a PEM-encoded TLS certificate chain.
     pub tls_cert_path: Option<PathBuf>,
 
@@ -66,6 +70,7 @@ impl Default for TransportConfig {
             slow_consumer_max_warnings: 3,
             budget: BudgetLimit::default(),
             over_budget_timeout: Duration::from_secs(30),
+            trusted_proxy: None,
             tls_cert_path: None,
             tls_key_path: None,
         }

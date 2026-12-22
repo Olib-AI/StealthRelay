@@ -4,7 +4,6 @@
 //! all live connections. Built on [`DashMap`] for lock-free concurrent
 //! reads.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,6 +14,7 @@ use tracing::warn;
 
 use crate::connection::OutboundMessage;
 use crate::error::TransportError;
+use crate::remote_addr::RemoteAddr;
 use crate::types::ConnectionId;
 
 /// Bytes that may wait for a client that reads slowly or not at all. The
@@ -28,8 +28,8 @@ const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 pub struct ConnectionHandle {
     /// Unique identifier for this connection.
     pub connection_id: ConnectionId,
-    /// Remote socket address.
-    pub remote_addr: SocketAddr,
+    /// Where the connection comes from.
+    pub remote_addr: RemoteAddr,
     /// Sender half of the bounded outbound channel.
     pub outbound_tx: mpsc::Sender<OutboundMessage>,
     /// Bytes in the outbound channel. The connection actor takes off what it
@@ -195,7 +195,7 @@ impl ConnectionRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
 
     use super::*;
 
@@ -209,7 +209,7 @@ mod tests {
         registry
             .register(ConnectionHandle {
                 connection_id,
-                remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into(),
                 outbound_tx,
                 queued_bytes: Arc::default(),
                 connected_at: Instant::now(),

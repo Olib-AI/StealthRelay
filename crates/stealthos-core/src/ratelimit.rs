@@ -249,6 +249,11 @@ impl ConnectionThrottler {
         }
     }
 
+    /// Failed attempts that lead to a block.
+    pub const fn max_failures(&self) -> u32 {
+        self.config.max_failed_auth
+    }
+
     /// Check whether `ip` is currently allowed to connect.
     ///
     /// IPv6 addresses are normalized to /48 before lookup.

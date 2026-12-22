@@ -10,16 +10,16 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use stealthos_core::types::ConnectionId;
+use stealthos_transport::RemoteAddr;
 use tokio::sync::mpsc;
 
 /// One frame from one connection.
 pub struct Frame {
     pub connection_id: ConnectionId,
-    pub remote_addr: SocketAddr,
+    pub remote_addr: RemoteAddr,
     pub message: String,
 }
 
@@ -83,7 +83,7 @@ mod tests {
     fn frame(connection: u64, message: &str) -> Frame {
         Frame {
             connection_id: ConnectionId(connection),
-            remote_addr: "127.0.0.1:1".parse().unwrap(),
+            remote_addr: RemoteAddr::from(std::net::SocketAddr::from(([127, 0, 0, 1], 1))),
             message: message.to_owned(),
         }
     }

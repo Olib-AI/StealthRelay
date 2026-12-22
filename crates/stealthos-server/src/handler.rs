@@ -8,7 +8,6 @@
 //! (the `data` field in `Forward`/`Relayed` frames). Only metadata
 //! such as pool IDs, peer IDs, and message types are logged.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -32,8 +31,8 @@ use stealthos_crypto::identity::HostIdentity;
 use stealthos_crypto::invitation::InvitationToken;
 use stealthos_crypto::pow::PowChallenge;
 use stealthos_observability::ServerMetrics;
-use stealthos_transport::ConnectionRegistry;
 use stealthos_transport::connection::OutboundMessage;
+use stealthos_transport::{ConnectionRegistry, RemoteAddr};
 use tokio::time::Instant;
 use tracing::{debug, info, trace, warn};
 
@@ -171,6 +170,9 @@ pub struct MessageHandler {
     /// auth to this specific connection, preventing replay of captured
     /// `HostAuth` frames on a different connection.
     connection_nonces: DashMap<ConnectionId, String>,
+    /// Failed sign-ins, claims and recoveries per connection. The address may
+    /// be shared by everyone behind a proxy, the connection is not.
+    failed_auth: DashMap<ConnectionId, u32>,
     /// Server-side tunnel-exit gateway. Always present (constructed even when
     /// `tunnel.enabled = false` so per-pool state is consistent); the
     /// gateway's own `enabled` flag short-circuits every `tunnel_open`.
@@ -216,6 +218,7 @@ impl MessageHandler {
             guest_session_tokens: DashMap::new(),
             session_ciphers: DashMap::new(),
             connection_nonces: DashMap::new(),
+            failed_auth: DashMap::new(),
             tunnel_gateway,
         }
     }
@@ -236,6 +239,10 @@ impl MessageHandler {
         self.purge_expired_pending_joins();
         self.purge_expired_pow_challenges();
         self.purge_dead_tokens();
+        // A frame still in the queue when its connection ended may have
+        // counted after the disconnect.
+        self.failed_auth
+            .retain(|id, _| self.connection_registry.get(*id).is_some());
         self.rate_limiter.cleanup();
         self.throttler.cleanup();
     }
@@ -303,7 +310,7 @@ impl MessageHandler {
     ///
     /// # Arguments
     /// * `connection_id` -- Internal connection identifier.
-    /// * `remote_addr` -- Client's socket address (for rate limiting).
+    /// * `remote_addr` -- Where the connection comes from (for rate limiting).
     /// * `raw_message` -- The raw JSON text frame content.
     ///
     /// # Errors
@@ -312,9 +319,11 @@ impl MessageHandler {
     pub async fn handle_message(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: impl Into<RemoteAddr> + Send,
         raw_message: &str,
     ) -> Result<(), anyhow::Error> {
+        let remote_addr = remote_addr.into();
+
         // Rate-limit check at the IP level — but skip for authenticated pool members.
         // When all clients connect through a proxy (e.g., Cloudflare WARP/Private Relay),
         // they share the same IP. Authenticated members have already passed auth and
@@ -323,7 +332,13 @@ impl MessageHandler {
             .pool_registry
             .get_pool_for_connection(connection_id)
             .is_some();
-        if !is_authenticated && let Err(e) = self.rate_limiter.check_rate(remote_addr.ip()) {
+        if !is_authenticated && self.has_failed_out(connection_id) {
+            return Ok(());
+        }
+        if !is_authenticated
+            && let Err(e) = self.rate_limiter.check_rate(remote_addr.ip())
+            && !self.is_owner_signing_in(raw_message)
+        {
             self.metrics.rate_limit_hits.fetch_add(1, Ordering::Relaxed);
             warn!(
                 connection = %connection_id,
@@ -378,7 +393,7 @@ impl MessageHandler {
     async fn dispatch(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: RemoteAddr,
         frame: ServerFrame,
     ) -> Result<(), anyhow::Error> {
         match frame {
@@ -678,6 +693,69 @@ impl MessageHandler {
     }
 
     // -----------------------------------------------------------------------
+    // Failed authentication
+    // -----------------------------------------------------------------------
+
+    /// Refuse a sign-in, claim or recovery. It counts against the address and
+    /// against the connection, which ends after as many failures as block an
+    /// address.
+    fn refuse_auth(
+        &self,
+        connection_id: ConnectionId,
+        remote_addr: RemoteAddr,
+        answer: &ServerFrame,
+    ) -> Result<(), anyhow::Error> {
+        self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
+        self.throttler.record_failure(remote_addr.ip());
+        *self.failed_auth.entry(connection_id).or_insert(0) += 1;
+
+        self.send_to_connection(connection_id, answer)?;
+        if self.has_failed_out(connection_id) {
+            warn!(connection = %connection_id, "too many failed attempts, closing");
+            self.connection_registry.send_to(
+                connection_id,
+                OutboundMessage::Close(1008, "too many failed attempts".to_owned()),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether the connection has used up its failed attempts and is closing.
+    fn has_failed_out(&self, connection_id: ConnectionId) -> bool {
+        self.failed_auth
+            .get(&connection_id)
+            .is_some_and(|failures| *failures >= self.throttler.max_failures())
+    }
+
+    /// Whether a key is that of the host this server is bound to.
+    fn is_bound_host_key(&self, public_key_b64: &str) -> bool {
+        let Ok(public_key) = Base64::decode_vec(public_key_b64) else {
+            return false;
+        };
+        let Ok(public_key) = <[u8; 32]>::try_from(public_key) else {
+            return false;
+        };
+        self.claim_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_bound_host(&public_key)
+    }
+
+    /// Whether a message is a sign-in under the bound host key. Its signature
+    /// is not checked yet.
+    fn is_owner_signing_in(&self, raw_message: &str) -> bool {
+        const MAX_HOST_AUTH_LEN: usize = 4096;
+
+        raw_message.len() <= MAX_HOST_AUTH_LEN
+            && raw_message.contains("host_auth")
+            && matches!(
+                serde_json::from_str(raw_message),
+                Ok(ServerFrame::HostAuth { host_public_key, .. })
+                    if self.is_bound_host_key(&host_public_key)
+            )
+    }
+
+    // -----------------------------------------------------------------------
     // Frame handlers
     // -----------------------------------------------------------------------
 
@@ -685,7 +763,7 @@ impl MessageHandler {
     async fn handle_host_auth(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: RemoteAddr,
         pool_id: uuid::Uuid,
         host_public_key: String,
         signature: String,
@@ -697,10 +775,14 @@ impl MessageHandler {
     ) -> Result<(), anyhow::Error> {
         const HOST_AUTH_PREFIX: &[u8] = b"STEALTH_HOST_AUTH_V1:";
 
+        // The owner is judged by the signature alone. An address can be shared
+        // with everyone else behind a proxy, and what they do must not lock
+        // the owner out. Whoever only names the owner's key fails below, and
+        // loses the connection after a few attempts.
+        let is_owner = self.is_bound_host_key(&host_public_key);
+
         // Rate limit: check IP-level rate.
-        if let Err(e) = self.rate_limiter.check_rate(remote_addr.ip()) {
-            self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-            self.throttler.record_failure(remote_addr.ip());
+        if !is_owner && let Err(e) = self.rate_limiter.check_rate(remote_addr.ip()) {
             warn!(
                 connection = %connection_id,
                 remote = %remote_addr,
@@ -712,12 +794,11 @@ impl MessageHandler {
                 code: 429,
                 message: "rate limited".to_owned(),
             };
-            self.send_to_connection(connection_id, &error_frame)?;
-            return Ok(());
+            return self.refuse_auth(connection_id, remote_addr, &error_frame);
         }
 
         // Check if this IP is blocked due to repeated auth failures.
-        if let Err(e) = self.throttler.check_allowed(remote_addr.ip()) {
+        if !is_owner && let Err(e) = self.throttler.check_allowed(remote_addr.ip()) {
             self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
             warn!(
                 connection = %connection_id,
@@ -769,8 +850,6 @@ impl MessageHandler {
                     // Nonce matches — will be removed after successful auth.
                 }
                 Some(_) => {
-                    self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-                    self.throttler.record_failure(remote_addr.ip());
                     warn!(
                         connection = %connection_id,
                         pool = %pool_id,
@@ -780,12 +859,9 @@ impl MessageHandler {
                         code: 401,
                         message: "auth nonce mismatch".to_owned(),
                     };
-                    self.send_to_connection(connection_id, &error_frame)?;
-                    return Ok(());
+                    return self.refuse_auth(connection_id, remote_addr, &error_frame);
                 }
                 None => {
-                    self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-                    self.throttler.record_failure(remote_addr.ip());
                     warn!(
                         connection = %connection_id,
                         pool = %pool_id,
@@ -795,8 +871,7 @@ impl MessageHandler {
                         code: 401,
                         message: "no auth challenge issued for this connection".to_owned(),
                     };
-                    self.send_to_connection(connection_id, &error_frame)?;
-                    return Ok(());
+                    return self.refuse_auth(connection_id, remote_addr, &error_frame);
                 }
             }
         }
@@ -806,8 +881,6 @@ impl MessageHandler {
         let now = chrono::Utc::now().timestamp();
         let skew = (now - timestamp).abs();
         if skew > max_skew {
-            self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-            self.throttler.record_failure(remote_addr.ip());
             warn!(
                 connection = %connection_id,
                 pool = %pool_id,
@@ -817,8 +890,7 @@ impl MessageHandler {
                 code: 401,
                 message: "timestamp outside acceptable window".to_owned(),
             };
-            self.send_to_connection(connection_id, &error_frame)?;
-            return Ok(());
+            return self.refuse_auth(connection_id, remote_addr, &error_frame);
         }
 
         // Verify the Ed25519 signature over (pool_id || timestamp [|| nonce]).
@@ -828,14 +900,11 @@ impl MessageHandler {
             .map_err(|_| anyhow::anyhow!("invalid signature encoding"))?;
 
         if pk_bytes.len() != 32 || sig_bytes.len() != 64 {
-            self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-            self.throttler.record_failure(remote_addr.ip());
             let error_frame = ServerFrame::Error {
                 code: 401,
                 message: "invalid key or signature length".to_owned(),
             };
-            self.send_to_connection(connection_id, &error_frame)?;
-            return Ok(());
+            return self.refuse_auth(connection_id, remote_addr, &error_frame);
         }
 
         let mut sig_arr = [0u8; 64];
@@ -867,8 +936,6 @@ impl MessageHandler {
         };
 
         if !host_pub.verify(&sign_msg, &sig_arr) {
-            self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-            self.throttler.record_failure(remote_addr.ip());
             warn!(
                 connection = %connection_id,
                 pool = %pool_id,
@@ -878,8 +945,7 @@ impl MessageHandler {
                 code: 401,
                 message: "signature verification failed".to_owned(),
             };
-            self.send_to_connection(connection_id, &error_frame)?;
-            return Ok(());
+            return self.refuse_auth(connection_id, remote_addr, &error_frame);
         }
 
         // ── Verify the authenticated key matches the bound host ──────
@@ -889,8 +955,6 @@ impl MessageHandler {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !cs.is_bound_host(&pk_arr) {
-                self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
-                self.throttler.record_failure(remote_addr.ip());
                 warn!(
                     connection = %connection_id,
                     pool = %pool_id,
@@ -900,8 +964,7 @@ impl MessageHandler {
                     code: 403,
                     message: "public key does not match bound host".to_owned(),
                 };
-                self.send_to_connection(connection_id, &error_frame)?;
-                return Ok(());
+                return self.refuse_auth(connection_id, remote_addr, &error_frame);
             }
         }
 
@@ -916,6 +979,7 @@ impl MessageHandler {
 
         // Record successful auth to reset failure counter.
         self.throttler.record_success(remote_addr.ip());
+        self.failed_auth.remove(&connection_id);
         self.metrics.auth_success.fetch_add(1, Ordering::Relaxed);
 
         let host_peer_id = PeerId(host_public_key);
@@ -940,8 +1004,6 @@ impl MessageHandler {
             let bound = existing.bound_host_public_key();
             let matches: bool = subtle::ConstantTimeEq::ct_eq(&bound[..], &pk_arr[..]).into();
             if !matches {
-                self.throttler.record_failure(remote_addr.ip());
-                self.metrics.auth_failure.fetch_add(1, Ordering::Relaxed);
                 warn!(
                     connection = %connection_id,
                     pool = %pool_id,
@@ -951,8 +1013,7 @@ impl MessageHandler {
                     code: 403,
                     message: "pool host pubkey mismatch".to_owned(),
                 };
-                self.send_to_connection(connection_id, &error_frame)?;
-                return Ok(());
+                return self.refuse_auth(connection_id, remote_addr, &error_frame);
             }
 
             // Rebind: the same host is reconnecting after a previous
@@ -1112,7 +1173,7 @@ impl MessageHandler {
     async fn handle_claim_server(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: RemoteAddr,
         claim_secret_hex: String,
         host_public_key_b64: String,
         display_name: String,
@@ -1226,7 +1287,6 @@ impl MessageHandler {
                 self.send_to_connection(connection_id, &frame)
             }
             Err(claim::ClaimError::InvalidSecret) => {
-                self.throttler.record_failure(remote_addr.ip());
                 warn!(
                     connection = %connection_id,
                     "claim rejected: invalid secret"
@@ -1234,7 +1294,7 @@ impl MessageHandler {
                 let frame = ServerFrame::ClaimRejected {
                     reason: "invalid claim secret".to_owned(),
                 };
-                self.send_to_connection(connection_id, &frame)
+                self.refuse_auth(connection_id, remote_addr, &frame)
             }
             Err(claim::ClaimError::RateLimited) => {
                 warn!(
@@ -1264,7 +1324,7 @@ impl MessageHandler {
     async fn handle_reclaim_server(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: RemoteAddr,
         recovery_key_hex: String,
         new_host_pk_b64: String,
         display_name: String,
@@ -1354,20 +1414,18 @@ impl MessageHandler {
                 self.send_to_connection(connection_id, &frame)
             }
             Err(claim::ClaimError::InvalidSecret) => {
-                self.throttler.record_failure(remote_addr.ip());
                 warn!(connection = %connection_id, "reclaim rejected: invalid recovery key");
                 let frame = ServerFrame::ClaimRejected {
                     reason: "invalid recovery key".to_owned(),
                 };
-                self.send_to_connection(connection_id, &frame)
+                self.refuse_auth(connection_id, remote_addr, &frame)
             }
             Err(e) => {
-                self.throttler.record_failure(remote_addr.ip());
                 warn!(connection = %connection_id, "reclaim failed: {e}");
                 let frame = ServerFrame::ClaimRejected {
                     reason: "reclaim failed".to_owned(),
                 };
-                self.send_to_connection(connection_id, &frame)
+                self.refuse_auth(connection_id, remote_addr, &frame)
             }
         }
     }
@@ -1376,7 +1434,7 @@ impl MessageHandler {
     async fn handle_join_request(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: RemoteAddr,
         token_id: String,
         proof: String,
         timestamp: i64,
@@ -1664,7 +1722,7 @@ impl MessageHandler {
     async fn handle_member_rejoin(
         &self,
         connection_id: ConnectionId,
-        remote_addr: SocketAddr,
+        remote_addr: RemoteAddr,
         data: MemberRejoinData,
     ) -> Result<(), anyhow::Error> {
         const REJOIN_PREFIX: &[u8] = b"STEALTH_MEMBER_REJOIN_V1:";
@@ -2940,6 +2998,7 @@ impl MessageHandler {
         self.guest_session_tokens.remove(&connection_id);
         // Clean up any unused auth nonce for this connection.
         self.connection_nonces.remove(&connection_id);
+        self.failed_auth.remove(&connection_id);
         // Clean up any pending PoW challenge issued to this connection.
         self.pending_pow_challenges.remove(&connection_id);
 
@@ -3381,7 +3440,7 @@ mod tests {
     //! draining the outbound `mpsc::Receiver` halves to inspect broadcasts.
 
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use stealthos_core::ratelimit::RateLimitConfig;
     use stealthos_core::server_frame::{PoolConfigUpdatedData, UpdatePoolConfigData};
     use stealthos_crypto::HostIdentity;
@@ -3488,7 +3547,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(32);
         let handle = ConnectionHandle {
             connection_id: conn,
-            remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
             outbound_tx: tx,
             queued_bytes: Arc::default(),
             connected_at: tokio::time::Instant::now(),
@@ -5329,6 +5388,119 @@ mod tests {
         }
     }
 
+    // ── Failed sign-ins ────────────────────────────────────────────────
+
+    /// The code of a queued close, with everything before it dropped.
+    fn close_code(rx: &mut mpsc::Receiver<OutboundMessage>) -> Option<u16> {
+        while let Ok(message) = rx.try_recv() {
+            if let OutboundMessage::Close(code, _) = message {
+                return Some(code);
+            }
+        }
+        None
+    }
+
+    /// Send a message and return the answer.
+    async fn ask(
+        handler: &MessageHandler,
+        conn: u64,
+        rx: &mut mpsc::Receiver<OutboundMessage>,
+        from: SocketAddr,
+        message: &str,
+    ) -> Option<ServerFrame> {
+        let _ = handler
+            .handle_message(ConnectionId(conn), from, message)
+            .await;
+        match rx.try_recv() {
+            Ok(OutboundMessage::Text(json)) => serde_json::from_str(&json).ok(),
+            _ => None,
+        }
+    }
+
+    /// Everyone behind a proxy has one address. What a stranger there gets
+    /// wrong ends his connection and blocks the address, for everyone but the
+    /// owner, who proves the bound key.
+    #[tokio::test]
+    async fn failures_of_others_do_not_lock_out_the_owner() {
+        let (handler, owner) = claimed_relay();
+        let (stranger, _, _) = fresh_identity();
+        let pool_id = Uuid::now_v7();
+
+        let (mut stranger_rx, nonce) = connect(&handler, 1);
+        let attempt = host_auth(&stranger, pool_id, &nonce);
+        for _ in 0..4 {
+            let answer = ask(&handler, 1, &mut stranger_rx, LOCALHOST, &attempt).await;
+            assert!(matches!(answer, Some(ServerFrame::Error { code: 403, .. })));
+            assert_eq!(close_code(&mut stranger_rx), None);
+        }
+        ask(&handler, 1, &mut stranger_rx, LOCALHOST, &attempt).await;
+        assert_eq!(close_code(&mut stranger_rx), Some(1008));
+
+        let (mut other_rx, nonce) = connect(&handler, 2);
+        let attempt = host_auth(&stranger, pool_id, &nonce);
+        let answer = ask(&handler, 2, &mut other_rx, LOCALHOST, &attempt).await;
+        assert!(
+            matches!(&answer, Some(ServerFrame::Error { message, .. }) if message == "temporarily blocked"),
+            "{answer:?}"
+        );
+
+        let (mut owner_rx, nonce) = connect(&handler, 3);
+        let sign_in = host_auth(&owner, pool_id, &nonce);
+        let answer = ask(&handler, 3, &mut owner_rx, LOCALHOST, &sign_in).await;
+        assert!(
+            matches!(answer, Some(ServerFrame::HostAuthSuccess { .. })),
+            "{answer:?}"
+        );
+    }
+
+    /// Nor does using up the message rate of the address.
+    #[tokio::test]
+    async fn a_flood_from_the_same_address_does_not_lock_out_the_owner() {
+        let (handler, owner) = claimed_relay();
+        let (mut stranger_rx, _) = connect(&handler, 1);
+        for _ in 0..200 {
+            ask(&handler, 1, &mut stranger_rx, LOCALHOST, "{}").await;
+        }
+        assert!(handler.rate_limiter.check_rate(LOCALHOST.ip()).is_err());
+
+        let (mut owner_rx, nonce) = connect(&handler, 2);
+        let sign_in = host_auth(&owner, Uuid::now_v7(), &nonce);
+        let answer = ask(&handler, 2, &mut owner_rx, LOCALHOST, &sign_in).await;
+        assert!(
+            matches!(answer, Some(ServerFrame::HostAuthSuccess { .. })),
+            "{answer:?}"
+        );
+    }
+
+    /// The owner's public key is no secret. Naming it without the signature
+    /// fails like any other attempt, and a connection that has failed out is
+    /// not heard again.
+    #[tokio::test]
+    async fn naming_the_owners_key_is_not_enough() {
+        let (handler, owner) = claimed_relay();
+        let (stranger, _, _) = fresh_identity();
+        let pool_id = Uuid::now_v7();
+        let (mut rx, nonce) = connect(&handler, 1);
+
+        let mut forged: serde_json::Value =
+            serde_json::from_str(&host_auth(&stranger, pool_id, &nonce)).unwrap();
+        forged["data"]["host_public_key"] =
+            Base64::encode_string(&owner.public_keys().ed25519).into();
+        let forged = forged.to_string();
+        for _ in 0..5 {
+            let answer = ask(&handler, 1, &mut rx, LOCALHOST, &forged).await;
+            assert!(matches!(answer, Some(ServerFrame::Error { code: 401, .. })));
+        }
+        assert_eq!(close_code(&mut rx), Some(1008));
+
+        let sign_in = host_auth(&owner, pool_id, &nonce);
+        let answer = ask(&handler, 1, &mut rx, LOCALHOST, &sign_in).await;
+        assert!(answer.is_none(), "{answer:?}");
+
+        handler.handle_disconnect(ConnectionId(1));
+        assert!(handler.failed_auth.is_empty());
+    }
+
     struct ClaimHarness {
         handler: Arc<MessageHandler>,
         setup: Arc<crate::setup::SetupState>,
@@ -5447,5 +5619,43 @@ mod tests {
         assert!(matches!(answer, ServerFrame::ClaimRejected { .. }));
 
         assert_eq!(h.poll_recovery_key().await, Some(key));
+    }
+
+    /// Guessing a recovery key ends the connection and blocks the address,
+    /// also for the right key. Elsewhere the right key works.
+    #[tokio::test]
+    async fn recovery_is_protected_against_guessing() {
+        let mut h = ClaimHarness::new();
+        let recovery_key = h.claim().await;
+        let reclaim = |recovery_key: String| {
+            let frame = ServerFrame::ReclaimServer {
+                recovery_key,
+                new_host_public_key: Base64::encode_string(&[8u8; 32]),
+                display_name: "Host".to_owned(),
+            };
+            serde_json::to_string(&frame).unwrap()
+        };
+
+        let guess = reclaim("00".repeat(32));
+        for _ in 0..5 {
+            let answer = ask(&h.handler, h.conn.0, &mut h.conn_rx, LOCALHOST, &guess).await;
+            assert!(matches!(answer, Some(ServerFrame::ClaimRejected { .. })));
+        }
+        assert_eq!(close_code(&mut h.conn_rx), Some(1008));
+
+        let right = reclaim(recovery_key);
+        let mut rx = register_connection(&h.handler, ConnectionId(901));
+        let answer = ask(&h.handler, 901, &mut rx, LOCALHOST, &right).await;
+        assert!(
+            matches!(&answer, Some(ServerFrame::ClaimRejected { reason }) if reason == "temporarily blocked"),
+            "{answer:?}"
+        );
+
+        let elsewhere = SocketAddr::from(([198, 51, 100, 4], 0));
+        let answer = ask(&h.handler, 901, &mut rx, elsewhere, &right).await;
+        assert!(
+            matches!(answer, Some(ServerFrame::ClaimSuccess { .. })),
+            "{answer:?}"
+        );
     }
 }

@@ -27,3 +27,5 @@ spec:
           value: info
         - key: STEALTH_LOGGING__FORMAT
           value: json
+        # Behind DigitalOcean's proxy all clients share its address, and with it the limits
+        # per address. See "Behind a Proxy" in the README for STEALTH_TRUSTED_PROXY__*.

@@ -17,6 +17,7 @@ pub mod connection;
 pub mod connection_registry;
 pub mod error;
 pub mod listener;
+pub mod remote_addr;
 pub mod server;
 pub mod types;
 
@@ -26,5 +27,6 @@ pub use connection::{ConnectionActor, ConnectionActorParams, ConnectionEvent, Ou
 pub use connection_registry::{ConnectionHandle, ConnectionRegistry};
 pub use error::TransportError;
 pub use listener::WebSocketListener;
+pub use remote_addr::{RemoteAddr, TrustedProxy};
 pub use server::{ShutdownHandle, TransportServer};
 pub use types::{ConnectionId, PeerId, PoolId};

@@ -140,6 +140,26 @@ max_failed_auth = 5
 block_duration_secs = 600
 
 # ----------------------------------------------------------------------------
+# Trusted proxy — the address of a client behind a proxy
+# ----------------------------------------------------------------------------
+# Behind Cloudflare Tunnel, Fly, Railway, nginx and the like, every connection
+# comes from the proxy, so the limits above count everybody as one: someone
+# who fails to sign in five times stops everybody from claiming or recovering
+# this server for ten minutes. (The host it is bound to can always sign in.)
+#
+# Name the proxy's own addresses and the header in which it states the client's
+# address, and the limits count clients again. The header is ignored from any
+# other address, since everybody can send one. If it holds several addresses,
+# the last one counts. Both have to be set. The README lists what is known
+# about each provider.
+[trusted_proxy]
+# As the relay sees them: the "remote_addr" in its log.
+# Single addresses or CIDR, as narrow as possible.
+addresses = []
+# For example "CF-Connecting-IP".
+header = ""
+
+# ----------------------------------------------------------------------------
 # Tunnel — server-side tunnel-exit gateway ("VPN-like" relay-as-exit)
 # ----------------------------------------------------------------------------
 # When enabled, authenticated pool members may open TCP/UDP streams that the

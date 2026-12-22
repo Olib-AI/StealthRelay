@@ -39,7 +39,8 @@ pub enum PoolError {
 /// Errors arising from rate-limiting decisions.
 #[derive(Debug, thiserror::Error)]
 pub enum RateLimitError {
-    #[error("rate limit exceeded for {0}")]
+    // Without the address: behind a proxy it is one the log does not name.
+    #[error("rate limit exceeded")]
     RateLimitExceeded(IpAddr),
 
     #[error("IP blocked until {0}")]

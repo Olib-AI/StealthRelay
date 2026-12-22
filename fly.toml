@@ -15,6 +15,8 @@ primary_region = "iad"
   STEALTH_SERVER__SETUP_BIND = "127.0.0.1:9092"
   STEALTH_LOGGING__LEVEL = "info"
   STEALTH_LOGGING__FORMAT = "json"
+  # Behind Fly's proxy all clients share its address, and with it the limits
+  # per address. See "Behind a Proxy" in the README for STEALTH_TRUSTED_PROXY__*.
 
 [http_service]
   internal_port = 9090

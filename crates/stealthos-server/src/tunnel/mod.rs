@@ -16,7 +16,6 @@
 //! (open/close/window/DNS/error) ride the existing JSON `ServerFrame`
 //! variants.
 
-pub mod cidr;
 pub mod dns;
 pub mod stream;
 
@@ -26,6 +25,7 @@ use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use bytes::{BufMut, Bytes, BytesMut};
 use dashmap::DashMap;
 use stealthos_core::PoolRegistry;
+use stealthos_core::cidr;
 use stealthos_core::server_frame::{
     CloseReason, DnsAnswer, DnsError, DnsErrorCode, ServerFrame, TUNNEL_DATA_CHANNEL,
     TUNNEL_DATA_HEADER_LEN, TUNNEL_UDP_CHANNEL, TUNNEL_UDP_HEADER_LEN, TunnelCloseData,
@@ -973,7 +973,7 @@ mod tests {
         connection_registry
             .register(ConnectionHandle {
                 connection_id: host_conn,
-                remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
                 outbound_tx: host_tx,
                 queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
@@ -982,7 +982,7 @@ mod tests {
         connection_registry
             .register(ConnectionHandle {
                 connection_id: guest_conn,
-                remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
                 outbound_tx: guest_tx,
                 queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
@@ -1108,7 +1108,7 @@ mod tests {
             .connection_registry
             .register(ConnectionHandle {
                 connection_id: unauth,
-                remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
                 outbound_tx: tx,
                 queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),

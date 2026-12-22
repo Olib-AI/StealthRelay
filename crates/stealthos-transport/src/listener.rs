@@ -25,6 +25,7 @@ use crate::config::TransportConfig;
 use crate::connection::{ConnectionActor, ConnectionActorParams, ConnectionEvent, OutboundMessage};
 use crate::connection_registry::{ConnectionHandle, ConnectionRegistry};
 use crate::error::TransportError;
+use crate::remote_addr::RemoteAddr;
 use crate::types::ConnectionId;
 
 /// Accepts inbound TCP connections, upgrades them to WebSocket, and
@@ -266,7 +267,7 @@ async fn handle_new_connection(
         else {
             return;
         };
-        let Some(ws_stream) = ws_handshake(
+        let Some((ws_stream, source)) = ws_handshake(
             tls_stream,
             ws_config,
             &config,
@@ -279,18 +280,10 @@ async fn handle_new_connection(
             return;
         };
         info!(%connection_id, %remote_addr, "websocket+tls connection established");
-        run_actor(
-            config,
-            registry,
-            event_tx,
-            connection_id,
-            remote_addr,
-            ws_stream,
-        )
-        .await;
+        run_actor(config, registry, event_tx, connection_id, source, ws_stream).await;
     } else {
         // ── Plaintext path (local dev / behind TLS proxy) ────────────────
-        let Some(ws_stream) = ws_handshake(
+        let Some((ws_stream, source)) = ws_handshake(
             tcp_stream,
             ws_config,
             &config,
@@ -303,15 +296,7 @@ async fn handle_new_connection(
             return;
         };
         info!(%connection_id, %remote_addr, "websocket connection established (plaintext)");
-        run_actor(
-            config,
-            registry,
-            event_tx,
-            connection_id,
-            remote_addr,
-            ws_stream,
-        )
-        .await;
+        run_actor(config, registry, event_tx, connection_id, source, ws_stream).await;
     }
 }
 
@@ -336,7 +321,9 @@ async fn tls_handshake(
     }
 }
 
-/// Perform the WebSocket upgrade handshake with timeout. Returns `None` on failure.
+/// Perform the WebSocket upgrade handshake with timeout. Returns the stream and
+/// where it comes from, which a trusted proxy states in the request, or `None`
+/// on failure.
 ///
 /// SECURITY: HIGH-5 — Uses a header callback to reject any client requesting
 /// `permessage-deflate` via `Sec-WebSocket-Extensions`. Compression creates a
@@ -350,42 +337,47 @@ async fn ws_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     connection_id: ConnectionId,
     remote_addr: std::net::SocketAddr,
     transport_label: &str,
-) -> Option<tokio_tungstenite::WebSocketStream<S>> {
+) -> Option<(tokio_tungstenite::WebSocketStream<S>, RemoteAddr)> {
+    let mut source = RemoteAddr::from(remote_addr);
+
     // Callback that rejects permessage-deflate compression extensions and
     // strips any Sec-WebSocket-Extensions from the response to ensure the
     // server never negotiates compression.
     #[allow(clippy::result_large_err)]
-    let reject_compression =
-        |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-         response: tokio_tungstenite::tungstenite::handshake::server::Response|
-         -> Result<
-            tokio_tungstenite::tungstenite::handshake::server::Response,
-            tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
-        > {
-            // Check if the client requests permessage-deflate. If so, we
-            // simply do not echo the extension back — the upgrade proceeds
-            // without compression. tungstenite 0.26 already ignores unknown
-            // extensions, but being explicit prevents regressions.
-            if let Some(ext) = request.headers().get("Sec-WebSocket-Extensions")
-                && let Ok(ext_str) = ext.to_str()
-                && ext_str.contains("permessage-deflate")
-            {
-                debug!(
-                    %connection_id,
-                    "rejecting permessage-deflate extension from client"
-                );
-            }
-            // Return the response as-is (without adding any extensions).
-            Ok(response)
-        };
+    let on_request = |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                      response: tokio_tungstenite::tungstenite::handshake::server::Response|
+     -> Result<
+        tokio_tungstenite::tungstenite::handshake::server::Response,
+        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+    > {
+        if let Some(proxy) = &config.trusted_proxy {
+            source = proxy.resolve(remote_addr, request.headers());
+        }
+
+        // Check if the client requests permessage-deflate. If so, we
+        // simply do not echo the extension back — the upgrade proceeds
+        // without compression. tungstenite 0.26 already ignores unknown
+        // extensions, but being explicit prevents regressions.
+        if let Some(ext) = request.headers().get("Sec-WebSocket-Extensions")
+            && let Ok(ext_str) = ext.to_str()
+            && ext_str.contains("permessage-deflate")
+        {
+            debug!(
+                %connection_id,
+                "rejecting permessage-deflate extension from client"
+            );
+        }
+        // Return the response as-is (without adding any extensions).
+        Ok(response)
+    };
 
     match time::timeout(
         config.handshake_timeout,
-        accept_hdr_async_with_config(stream, reject_compression, Some(ws_config)),
+        accept_hdr_async_with_config(stream, on_request, Some(ws_config)),
     )
     .await
     {
-        Ok(Ok(ws)) => Some(ws),
+        Ok(Ok(ws)) => Some((ws, source)),
         Ok(Err(e)) => {
             warn!(%connection_id, %remote_addr, "websocket handshake ({transport_label}) failed: {e}");
             None
@@ -403,7 +395,7 @@ async fn run_actor<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     registry: Arc<ConnectionRegistry>,
     event_tx: mpsc::Sender<ConnectionEvent>,
     connection_id: ConnectionId,
-    remote_addr: std::net::SocketAddr,
+    remote_addr: RemoteAddr,
     ws_stream: tokio_tungstenite::WebSocketStream<S>,
 ) {
     let (outbound_tx, outbound_rx) =
@@ -521,5 +513,59 @@ mod tls_loading_tests {
                 "{message:?} should contain {expected:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod trusted_proxy_tests {
+    use std::net::SocketAddr;
+
+    use tokio_tungstenite::client_async;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    use super::*;
+    use crate::remote_addr::TrustedProxy;
+
+    /// Upgrades a connection from `neighbour` that states `client` as its
+    /// address, and returns whom the relay takes it for.
+    async fn source(trusted_proxy: Option<TrustedProxy>, neighbour: &str, client: &str) -> String {
+        let config = TransportConfig {
+            trusted_proxy,
+            ..TransportConfig::default()
+        };
+        let neighbour: SocketAddr = neighbour.parse().unwrap();
+        let mut request = "ws://relay.test/".into_client_request().unwrap();
+        let headers = request.headers_mut();
+        headers.insert("CF-Connecting-IP", client.parse().unwrap());
+
+        let (near, far) = tokio::io::duplex(4096);
+        let (server, _client) = tokio::join!(
+            ws_handshake(
+                far,
+                WebSocketConfig::default(),
+                &config,
+                ConnectionId(1),
+                neighbour,
+                "plain",
+            ),
+            client_async(request, near),
+        );
+        let (_, source) = server.expect("the handshake succeeds");
+        source.ip().to_string()
+    }
+
+    #[tokio::test]
+    async fn the_clients_address_comes_from_the_trusted_proxy_only() {
+        let proxy = || {
+            let addresses = ["10.0.0.7".to_owned()];
+            Some(TrustedProxy::new(&addresses, "CF-Connecting-IP").unwrap())
+        };
+        let client = "198.51.100.4";
+        assert_eq!(source(proxy(), "10.0.0.7:1", client).await, client);
+        assert_eq!(
+            source(proxy(), "203.0.113.9:1", client).await,
+            "203.0.113.9"
+        );
+        assert_eq!(source(None, "10.0.0.7:1", client).await, "10.0.0.7");
     }
 }

@@ -10,7 +10,6 @@
 //! - Slow-consumer detection and eviction.
 //! - Slowing down a client that sends more than its budget.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -27,6 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tracing::{info, warn};
 
 use crate::budget::{Budget, BudgetLimit};
+use crate::remote_addr::RemoteAddr;
 use crate::types::ConnectionId;
 
 /// Binary frames carry the tunnel, where a long upload or download is normal
@@ -76,8 +76,8 @@ pub enum ConnectionEvent {
     Connected {
         /// The newly assigned connection identifier.
         connection_id: ConnectionId,
-        /// Remote socket address.
-        remote_addr: SocketAddr,
+        /// Where the connection comes from.
+        remote_addr: RemoteAddr,
     },
     /// A text message was received from the client.
     MessageReceived {
@@ -85,8 +85,8 @@ pub enum ConnectionEvent {
         connection_id: ConnectionId,
         /// Raw text payload (unparsed).
         message: String,
-        /// Remote socket address.
-        remote_addr: SocketAddr,
+        /// Where the connection comes from.
+        remote_addr: RemoteAddr,
     },
     /// A binary message was received from the client.
     ///
@@ -100,8 +100,8 @@ pub enum ConnectionEvent {
         /// Raw binary payload, owned (per-connection actor decoded the
         /// `tungstenite` frame and we move ownership to avoid a copy).
         payload: bytes::Bytes,
-        /// Remote socket address.
-        remote_addr: SocketAddr,
+        /// Where the connection comes from.
+        remote_addr: RemoteAddr,
     },
     /// The connection has been closed (cleanly or due to error).
     Disconnected {
@@ -122,8 +122,8 @@ pub enum ConnectionEvent {
 pub struct ConnectionActorParams {
     /// Unique connection identifier.
     pub connection_id: ConnectionId,
-    /// Remote peer address.
-    pub remote_addr: SocketAddr,
+    /// Where the connection comes from.
+    pub remote_addr: RemoteAddr,
     /// Receiver for outbound messages from the server layer.
     pub outbound_rx: mpsc::Receiver<OutboundMessage>,
     /// Bytes in the outbound channel, shared with the
@@ -151,7 +151,7 @@ pub struct ConnectionActorParams {
 /// every accepted connection and driven on its own tokio task.
 pub struct ConnectionActor {
     connection_id: ConnectionId,
-    remote_addr: SocketAddr,
+    remote_addr: RemoteAddr,
     outbound_rx: mpsc::Receiver<OutboundMessage>,
     queued_bytes: Arc<AtomicUsize>,
     event_tx: mpsc::Sender<ConnectionEvent>,
@@ -462,7 +462,7 @@ where
 
 #[cfg(test)]
 mod budget_tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
 
     use tokio::io::DuplexStream;
     use tokio_tungstenite::tungstenite::protocol::Role;
@@ -485,7 +485,7 @@ mod budget_tests {
         let (outbound_tx, outbound_rx) = mpsc::channel(16);
         let handle = ConnectionHandle {
             connection_id: ConnectionId(id),
-            remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into(),
             outbound_tx,
             queued_bytes: Arc::default(),
             connected_at: Instant::now(),

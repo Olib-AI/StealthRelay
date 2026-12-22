@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod cidr;
 pub mod error;
 pub mod message;
 pub mod pool;

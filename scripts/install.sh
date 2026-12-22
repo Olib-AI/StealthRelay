@@ -17,6 +17,7 @@
 #   --no-service         Don't create or enable a system service
 #   --no-browser         Don't auto-open browser after install
 #   --no-tunnel          Turn the relay tunnel exit off (on by default)
+#   --no-auto-update     Don't set up the weekly update
 #   --help               Show this help message
 
 set -euo pipefail
@@ -51,6 +52,7 @@ UPDATE=false
 NO_SERVICE=false
 NO_BROWSER=false
 TUNNEL_ENABLED=true
+AUTO_UPDATE=true
 # Empty means "not chosen yet" -- choose_setup_bind() asks, or defaults to
 # loopback. The claim page hands out ownership of this server.
 SETUP_BIND=""
@@ -63,6 +65,7 @@ while [[ $# -gt 0 ]]; do
         --no-service) NO_SERVICE=true; shift ;;
         --no-browser) NO_BROWSER=true; shift ;;
         --no-tunnel)  TUNNEL_ENABLED=false; shift ;;
+        --no-auto-update) AUTO_UPDATE=false; shift ;;
         --setup-lan)   SETUP_BIND="0.0.0.0:9092"; shift ;;
         --setup-local) SETUP_BIND="127.0.0.1:9092"; shift ;;
         --setup-bind)  SETUP_BIND="$2"; shift 2 ;;
@@ -78,6 +81,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --no-service         Don't create/enable system service"
             echo "  --no-browser         Don't auto-open browser after install"
             echo "  --no-tunnel          Turn the relay tunnel exit off (on by default)"
+            echo "  --no-auto-update     Don't set up the weekly update"
             echo "  --setup-lan          Serve the claim page to your local network"
             echo "                       (0.0.0.0:9092). Trusted networks only: whoever"
             echo "                       reaches the page and gets the token can claim"
@@ -151,6 +155,15 @@ check_prereqs() {
     fi
 }
 
+# sudo asks for the password on the terminal. The weekly update has none, so
+# find that out before anything is changed.
+require_sudo() {
+    if [ "$USE_SUDO" = false ] || sudo -n true 2>/dev/null || (: < /dev/tty) 2>/dev/null; then
+        return
+    fi
+    fatal "sudo needs a password and there is no terminal to ask on. Nothing was changed."
+}
+
 # ── Version resolution ────────────────────────────────────────────────────────
 
 resolve_version() {
@@ -208,6 +221,11 @@ download_binary() {
 }
 
 # ── Install binary ────────────────────────────────────────────────────────────
+
+# The release a binary comes from, as vX.Y.Z. Empty when it does not run.
+binary_version() {
+    "$1" version 2>/dev/null | awk 'NF > 1 { print "v" $2; exit }' || true
+}
 
 install_binary() {
     info "Installing binary to ${BINARY_PATH}..."
@@ -481,12 +499,52 @@ stop_service() {
         else
             launchctl unload "${HOME}/Library/LaunchAgents/${LAUNCHD_LABEL}.plist" 2>/dev/null || true
         fi
+
+        # unload returns while the relay still closes its connections, and
+        # launchd refuses to load the job again until it has ended.
+        local waited=0
+        while [ $waited -lt 30 ] && launchctl list "$LAUNCHD_LABEL" >/dev/null 2>&1; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+    fi
+}
+
+service_exists() {
+    if [ "$OS" = "linux" ]; then
+        [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]
+    elif [ "$(id -u)" -eq 0 ]; then
+        [ -f "/Library/LaunchDaemons/${LAUNCHD_LABEL}.plist" ]
+    else
+        [ -f "${HOME}/Library/LaunchAgents/${LAUNCHD_LABEL}.plist" ]
+    fi
+}
+
+restart_service() {
+    info "Restarting ${SERVICE_NAME}..."
+    if [ "$OS" = "linux" ]; then
+        $SUDO_CMD systemctl restart "$SERVICE_NAME"
+    else
+        stop_service
+        start_service
     fi
 }
 
 # ── Auto-update timer ─────────────────────────────────────────────────────────
 
 install_update_timer() {
+    if [ "$AUTO_UPDATE" = false ]; then
+        return
+    fi
+
+    # -k: what counts is the weekly job, which cannot use the password that was
+    # typed for this install.
+    if [ "$OS" = "darwin" ] && [ "$USE_SUDO" = true ] && ! sudo -k -n true 2>/dev/null; then
+        info "No weekly update: this Mac asks for a password to install programs"
+        AUTO_UPDATE=false
+        return
+    fi
+
     if [ "$OS" = "linux" ]; then
         local timer_path="/etc/systemd/system/${SERVICE_NAME}-update.timer"
         local service_path="/etc/systemd/system/${SERVICE_NAME}-update.service"
@@ -563,13 +621,38 @@ PLIST
     fi
 }
 
+show_update_note() {
+    if [ "$AUTO_UPDATE" = false ]; then
+        echo "  This relay does not update itself. To update it, run the installer"
+        echo "  with --update."
+        echo ""
+        return
+    fi
+
+    echo "  This relay updates itself: once a week it looks for a new release,"
+    echo "  installs it and restarts, which ends all open pools. Without a new"
+    echo "  release nothing happens. To turn this off:"
+    if [ "$OS" = "linux" ]; then
+        echo -e "  ${BLUE}sudo systemctl disable --now ${SERVICE_NAME}-update.timer${NC}"
+    elif [ "$(id -u)" -eq 0 ]; then
+        echo -e "  ${BLUE}sudo launchctl unload -w /Library/LaunchDaemons/${LAUNCHD_LABEL}.update.plist${NC}"
+    else
+        echo -e "  ${BLUE}launchctl unload -w ~/Library/LaunchAgents/${LAUNCHD_LABEL}.update.plist${NC}"
+    fi
+    echo ""
+}
+
 # ── Wait for health ──────────────────────────────────────────────────────────
+
+is_healthy() {
+    curl -sf --max-time 5 "http://127.0.0.1:9091/health" >/dev/null 2>&1
+}
 
 wait_for_health() {
     info "Waiting for server to start..."
     local attempts=0
     while [ $attempts -lt 30 ]; do
-        if curl -sf "http://127.0.0.1:9091/health" >/dev/null 2>&1; then
+        if is_healthy; then
             success "Server is running"
             return 0
         fi
@@ -760,10 +843,46 @@ raise_message_limit() {
         return
     fi
 
+    require_sudo
     $SUDO_CMD cp -p "$CONFIG_PATH" "${CONFIG_PATH}.new"
     sed "s/^${old}\$/${new}/" "$CONFIG_PATH" | $SUDO_CMD tee "${CONFIG_PATH}.new" > /dev/null
     $SUDO_CMD mv "${CONFIG_PATH}.new" "$CONFIG_PATH"
-    success "Message limit in ${CONFIG_PATH} raised from 64 KiB to 2 MiB"
+    success "Message limit in ${CONFIG_PATH} raised from 64 KiB to 2 MiB, from the next start of the relay"
+}
+
+# The relay keeps running until the new version is in place, and gets its old
+# version back when the new one does not come up.
+replace_binary() {
+    local installed="$1"
+
+    info "Installing binary to ${BINARY_PATH}..."
+    $SUDO_CMD install -m 755 "$DOWNLOAD_PATH" "${BINARY_PATH}.new"
+    if [ -z "$(binary_version "${BINARY_PATH}.new")" ]; then
+        $SUDO_CMD rm -f "${BINARY_PATH}.new"
+        fatal "${VERSION} does not run on this machine. The relay was not touched."
+    fi
+    raise_message_limit
+
+    if ! service_exists; then
+        $SUDO_CMD mv "${BINARY_PATH}.new" "$BINARY_PATH"
+        info "No service found. Restart the relay to use the new version."
+        return
+    fi
+
+    # An owner may have moved the health port, so silence only counts against
+    # the new version if the old one answered.
+    local answered=false
+    if is_healthy; then answered=true; fi
+
+    $SUDO_CMD cp -p "$BINARY_PATH" "${BINARY_PATH}.old"
+    $SUDO_CMD mv "${BINARY_PATH}.new" "$BINARY_PATH"
+    if ! restart_service || { [ "$answered" = true ] && ! wait_for_health; }; then
+        warn "${VERSION} does not come up, going back to ${installed}..."
+        $SUDO_CMD mv "${BINARY_PATH}.old" "$BINARY_PATH"
+        restart_service || true
+        fatal "Update failed. The relay is back on ${installed}."
+    fi
+    $SUDO_CMD rm -f "${BINARY_PATH}.old"
 }
 
 do_update() {
@@ -775,18 +894,19 @@ do_update() {
     fi
 
     resolve_version
-    download_binary
 
-    stop_service
-
-    install_binary
-    raise_message_limit
-
-    if [ "$OS" = "linux" ] && [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]; then
-        $SUDO_CMD systemctl start "$SERVICE_NAME"
-    elif [ "$OS" = "darwin" ]; then
-        start_service
+    # A restart ends every pool, so there has to be something new.
+    local installed
+    installed=$(binary_version "$BINARY_PATH")
+    if [ "$installed" = "$VERSION" ]; then
+        raise_message_limit
+        success "Already on ${VERSION}, the relay was not restarted"
+        return
     fi
+
+    require_sudo
+    download_binary
+    replace_binary "${installed:-the old version}"
 
     echo ""
     success "StealthOS Relay updated to ${VERSION}"
@@ -825,6 +945,7 @@ do_install() {
         if wait_for_health; then
             show_setup_url
         fi
+        show_update_note
     else
         echo ""
         success "Installation complete (no service created)."

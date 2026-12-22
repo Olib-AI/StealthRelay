@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/Olib-AI/StealthRelay/main/scripts/i
 irm https://raw.githubusercontent.com/Olib-AI/StealthRelay/main/scripts/install.ps1 | iex
 ```
 
-The installer downloads a pre-built binary, verifies its SHA256 checksum, creates a system service, and starts the server. No Docker, no dependencies.
+The installer downloads a pre-built binary, verifies its SHA256 checksum, creates a system service, and starts the server. No Docker, no dependencies. On Linux and macOS it also sets up a [weekly update](#updates).
 
 > **Prefer Docker?** See [Docker Compose](#docker-compose) or [One-Click Cloud Deploy](#one-click-deploy) below.
 
@@ -294,9 +294,10 @@ irm https://raw.githubusercontent.com/Olib-AI/StealthRelay/main/scripts/install.
 
 The installer:
 - Downloads the correct binary for your OS and architecture (amd64 / arm64)
-- Verifies the SHA256 checksum against the signed release
+- Compares the download with the SHA256 list published on the same release page. This catches a broken download. The list is not signed, so it is no protection if someone else takes over the release page (container images are signed with cosign)
 - Creates a system service (systemd on Linux, launchd on macOS, Windows Service)
 - Opens the setup page in your browser for one-click claiming
+- Linux and macOS: sets up a weekly update, see [Updates](#updates)
 
 Supported platforms: Ubuntu, Debian, Fedora, RHEL, Arch, Alpine, Raspberry Pi OS, macOS (Intel & Apple Silicon), Windows 10/11.
 
@@ -307,6 +308,27 @@ Supported platforms: Ubuntu, Debian, Fedora, RHEL, Arch, Alpine, Raspberry Pi OS
 | `--uninstall` | Remove everything (prompts before deleting keys) |
 | `--no-service` | Don't create a system service |
 | `--no-browser` | Don't auto-open the browser |
+| `--no-tunnel` | Turn the relay tunnel exit off (on by default) |
+| `--no-auto-update` | Don't set up the weekly update (Linux / macOS) |
+
+#### Updates
+
+**The installed relay updates itself.** Once a week it asks GitHub for the latest release. If there is a new one, it downloads and checks it, puts it in place and restarts. A restart ends every open pool, because pools live in memory only: members have to be invited and approved again. Without a new release nothing is stopped, and if the new version doesn't come up, the relay goes back to the one before.
+
+The job runs [`install.sh`](scripts/install.sh) from the `main` branch of this repository with `--update`, as root on Linux. If you would rather decide yourself, install with `--no-auto-update`, or turn the job off later and update by hand:
+
+```bash
+# Linux
+sudo systemctl disable --now stealth-relay-update.timer
+
+# macOS (installed as root: sudo, and /Library/LaunchDaemons)
+launchctl unload -w ~/Library/LaunchAgents/ai.olib.stealth-relay.update.plist
+
+# Update by hand
+curl -fsSL https://raw.githubusercontent.com/Olib-AI/StealthRelay/main/scripts/install.sh | bash -s -- --update
+```
+
+A Mac where `sudo` asks for a password can only be updated by hand, since the job has nobody to ask; the installer then leaves the job out. Windows has no job either: run the installer with `-Update`.
 
 ### One-Click Deploy
 
@@ -611,6 +633,7 @@ StealthRelay/
 └── scripts/
     ├── install.sh                     # Linux/macOS installer (bash)
     ├── install.ps1                    # Windows installer (PowerShell)
+    ├── test-install.sh, .ps1          # Installer tests, nothing is installed
     └── e2e-test.sh                    # End-to-end test runner
 ```
 
@@ -624,7 +647,7 @@ cargo build --workspace
 cargo test --workspace
 
 # Lint
-cargo clippy --workspace -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 
 # Format check
 cargo fmt --all -- --check
@@ -720,7 +743,7 @@ SOFTWARE.
 Contributions are welcome! Please ensure:
 
 1. All code compiles with `#![forbid(unsafe_code)]`
-2. `cargo clippy --workspace -- -D warnings` passes with no warnings
+2. `cargo clippy --workspace --all-targets -- -D warnings` passes with no warnings
 3. `cargo fmt --all -- --check` produces no diffs
 4. All public APIs are documented with `///` doc comments
 5. New features include unit tests

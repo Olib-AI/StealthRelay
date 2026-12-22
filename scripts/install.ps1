@@ -158,6 +158,15 @@ function Download-Binary {
 
 # ── Install binary ────────────────────────────────────────────────────────────
 
+# The release a binary comes from, as vX.Y.Z. Empty when it does not run.
+function Get-BinaryVersion {
+    param($Path)
+
+    try { $output = & $Path version 2>$null } catch { return "" }
+    if ("$output" -match '^\S+ (\S+)') { return "v" + $Matches[1] }
+    return ""
+}
+
 function Install-Binary {
     param($SourcePath)
 
@@ -345,19 +354,31 @@ function Stop-RelayService {
     }
 }
 
+function Restart-RelayService {
+    Write-Info "Restarting service..."
+    Stop-RelayService
+    & $WinSWPath start | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
 # ── Wait for health ──────────────────────────────────────────────────────────
+
+function Test-Health {
+    try {
+        $null = Invoke-WebRequest -Uri "http://127.0.0.1:9091/health" -UseBasicParsing -TimeoutSec 2
+        return $true
+    }
+    catch { return $false }
+}
 
 function Wait-ForHealth {
     Write-Info "Waiting for server to start..."
     for ($i = 0; $i -lt 30; $i++) {
-        try {
-            $null = Invoke-WebRequest -Uri "http://127.0.0.1:9091/health" -UseBasicParsing -TimeoutSec 2
+        if (Test-Health) {
             Write-Success "Server is running"
             return $true
         }
-        catch {
-            Start-Sleep -Seconds 1
-        }
+        Start-Sleep -Seconds 1
     }
     Write-Warn "Server may not have started yet. Check Event Viewer for details."
     return $false
@@ -476,7 +497,42 @@ function Update-MessageLimit {
 
     $config = $config -replace $untouched, 'max_message_size = 2097152'
     Set-Content -Path $ConfigPath -Value $config -Encoding UTF8 -NoNewline
-    Write-Success "Message limit in $ConfigPath raised from 64 KiB to 2 MiB"
+    Write-Success "Message limit in $ConfigPath raised from 64 KiB to 2 MiB, from the next start of the relay"
+}
+
+# The relay keeps running until the new version is in place, and gets its old
+# version back when the new one does not come up. Windows lets a running program
+# be renamed, not overwritten.
+function Replace-Binary {
+    param($SourcePath, $Installed)
+
+    Write-Info "Installing binary to $BinaryPath..."
+    Copy-Item -Path $SourcePath -Destination "$BinaryPath.new.exe" -Force
+    if (-not (Get-BinaryVersion "$BinaryPath.new.exe")) {
+        Remove-Item -Force "$BinaryPath.new.exe"
+        Write-Fatal "$Version does not run on this machine. The relay was not touched."
+    }
+    Update-MessageLimit
+
+    # An owner may have moved the health port, so silence only counts against
+    # the new version if the old one answered.
+    $answered = Test-Health
+
+    Move-Item -Path $BinaryPath -Destination "$BinaryPath.old" -Force
+    Move-Item -Path "$BinaryPath.new.exe" -Destination $BinaryPath
+    if (-not (Test-Path $WinSWPath)) {
+        Write-Info "No service found. Restart the relay to use the new version."
+        return
+    }
+
+    if (-not (Restart-RelayService) -or ($answered -and -not (Wait-ForHealth))) {
+        Write-Warn "$Version does not come up, going back to $Installed..."
+        Stop-RelayService
+        Move-Item -Path "$BinaryPath.old" -Destination $BinaryPath -Force
+        $null = Restart-RelayService
+        Write-Fatal "Update failed. The relay is back on $Installed."
+    }
+    Remove-Item -Force "$BinaryPath.old"
 }
 
 function Do-Update {
@@ -488,12 +544,17 @@ function Do-Update {
     }
 
     Resolve-Version
-    $downloadPath = Download-Binary
 
-    Stop-RelayService
-    Install-Binary -SourcePath $downloadPath
-    Update-MessageLimit
-    Start-RelayService
+    # A restart ends every pool, so there has to be something new.
+    $installed = Get-BinaryVersion $BinaryPath
+    if ($installed -eq $Version) {
+        Update-MessageLimit
+        Write-Success "Already on $Version, the relay was not restarted"
+        return
+    }
+
+    $downloadPath = Download-Binary
+    Replace-Binary -SourcePath $downloadPath -Installed $installed
 
     Write-Host ""
     Write-Success "StealthOS Relay updated to $Version"

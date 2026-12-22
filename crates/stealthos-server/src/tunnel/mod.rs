@@ -975,6 +975,7 @@ mod tests {
                 connection_id: host_conn,
                 remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
                 outbound_tx: host_tx,
+                queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
             })
             .expect("register host");
@@ -983,6 +984,7 @@ mod tests {
                 connection_id: guest_conn,
                 remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
                 outbound_tx: guest_tx,
+                queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
             })
             .expect("register guest");
@@ -1006,7 +1008,6 @@ mod tests {
             public_key: [0u8; 32],
             connected_at: TokioInstant::now(),
             last_activity: TokioInstant::now(),
-            last_acked_sequence: 0,
         })
         .expect("add_peer");
         pool_registry.register_connection(guest_conn, pool_id, PeerId("guest".into()));
@@ -1109,6 +1110,7 @@ mod tests {
                 connection_id: unauth,
                 remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
                 outbound_tx: tx,
+                queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
             })
             .unwrap();

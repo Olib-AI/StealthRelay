@@ -4,6 +4,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::budget::BudgetLimit;
+
 /// Configuration for the WebSocket transport layer.
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
@@ -36,6 +38,13 @@ pub struct TransportConfig {
     /// Number of consecutive back-pressure warnings before eviction.
     pub slow_consumer_max_warnings: u32,
 
+    /// What each connection may send per second.
+    pub budget: BudgetLimit,
+
+    /// How long a connection may stay over its budget before it is closed.
+    /// Until then it is only read more slowly.
+    pub over_budget_timeout: Duration,
+
     /// Optional path to a PEM-encoded TLS certificate chain.
     pub tls_cert_path: Option<PathBuf>,
 
@@ -55,6 +64,8 @@ impl Default for TransportConfig {
             heartbeat_timeout: Duration::from_secs(90), // 3 missed heartbeats
             slow_consumer_threshold: 256,
             slow_consumer_max_warnings: 3,
+            budget: BudgetLimit::default(),
+            over_budget_timeout: Duration::from_secs(30),
             tls_cert_path: None,
             tls_key_path: None,
         }

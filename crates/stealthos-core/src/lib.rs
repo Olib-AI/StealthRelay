@@ -11,7 +11,7 @@ pub mod types;
 
 pub use error::{PoolError, RateLimitError};
 pub use message::{MessageType, PoolMessage};
-pub use pool::{BufferedMessage, Pool, PoolPeer, TokenCommitmentRecord};
+pub use pool::{Pool, PoolPeer, TokenCommitmentRecord};
 pub use pool_registry::PoolRegistry;
 pub use ratelimit::{ConnectionThrottler, IpRateLimiter, RateLimitConfig, TokenBucket};
 pub use router::{RouteResult, Router};

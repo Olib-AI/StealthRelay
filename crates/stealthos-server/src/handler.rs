@@ -507,7 +507,8 @@ impl MessageHandler {
                 self.handle_update_pool_config(connection_id, data).await
             }
 
-            ServerFrame::Ack { sequence } => self.handle_ack(connection_id, sequence).await,
+            // The relay keeps nothing that an ack could release.
+            ServerFrame::Ack { .. } => Ok(()),
 
             ServerFrame::HandshakeInit {
                 client_ephemeral_pk,
@@ -1954,7 +1955,6 @@ impl MessageHandler {
             public_key: pk_arr,
             connected_at: Instant::now(),
             last_activity: Instant::now(),
-            last_acked_sequence: 0,
         };
 
         if let Err(e) = pool.add_peer(pool_peer) {
@@ -2157,7 +2157,6 @@ impl MessageHandler {
                 public_key: pk_arr,
                 connected_at: Instant::now(),
                 last_activity: Instant::now(),
-                last_acked_sequence: 0,
             };
 
             if let Err(e) = pool.add_peer(pool_peer) {
@@ -2261,8 +2260,7 @@ impl MessageHandler {
 
         // SECURITY: Bound the number of target peers to prevent O(N) DoS
         // where a malicious client sends a Forward frame with millions of
-        // target_peer_ids, each triggering a DashMap lookup and potential
-        // buffer_message call.
+        // target_peer_ids, each triggering a DashMap lookup.
         const MAX_FORWARD_TARGETS: usize = 64;
 
         if let Some(ref targets) = target_peer_ids
@@ -2757,49 +2755,6 @@ impl MessageHandler {
             updated_by_host: true,
         });
         self.broadcast_to_pool(&pool, &frame, &[]);
-
-        Ok(())
-    }
-
-    async fn handle_ack(
-        &self,
-        connection_id: ConnectionId,
-        sequence: u64,
-    ) -> Result<(), anyhow::Error> {
-        // PERFORMANCE: P5 - Acks are high-frequency hot-path messages.
-        trace!(
-            connection = %connection_id,
-            sequence = sequence,
-            "ack received"
-        );
-
-        // Look up the pool and peer identity for this connection.
-        let pool = self.pool_registry.get_pool_for_connection(connection_id);
-        let Some(pool) = pool else {
-            // Connection is not in any pool -- ignore silently.
-            // This can happen if an ack arrives after the peer has been
-            // removed (e.g., race with pool closure or kick).
-            return Ok(());
-        };
-
-        let Some(peer_id) = self.get_peer_id_for_connection(connection_id, &pool) else {
-            return Ok(());
-        };
-
-        // Update the peer's last_acked_sequence (only advances forward,
-        // preventing rollback from stale or replayed acks).
-        if pool.update_last_acked_sequence(&peer_id, sequence) {
-            // Prune the message buffer: remove all buffered messages for
-            // this peer with sequence <= the acknowledged sequence.
-            pool.prune_buffer(&peer_id, sequence);
-
-            trace!(
-                connection = %connection_id,
-                peer = %peer_id.0,
-                sequence = sequence,
-                "ack processed, buffer pruned"
-            );
-        }
 
         Ok(())
     }
@@ -3535,6 +3490,7 @@ mod tests {
             connection_id: conn,
             remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             outbound_tx: tx,
+            queued_bytes: Arc::default(),
             connected_at: tokio::time::Instant::now(),
         };
         handler
@@ -3581,7 +3537,6 @@ mod tests {
             public_key: [0xBB_u8; 32],
             connected_at: tokio::time::Instant::now(),
             last_activity: tokio::time::Instant::now(),
-            last_acked_sequence: 0,
         })
         .expect("add_peer");
         pool_registry.register_connection(guest_conn, pool_id, PeerId("guest-pk".to_owned()));
@@ -3874,7 +3829,6 @@ mod tests {
             public_key: [0xCC_u8; 32],
             connected_at: tokio::time::Instant::now(),
             last_activity: tokio::time::Instant::now(),
-            last_acked_sequence: 0,
         })
         .expect("add second guest");
         h.pool_registry
@@ -5035,7 +4989,6 @@ mod tests {
             public_key: pk,
             connected_at: tokio::time::Instant::now(),
             last_activity: tokio::time::Instant::now(),
-            last_acked_sequence: 0,
         })
         .expect("add ToKick");
         h.pool_registry.register_connection(
@@ -5197,7 +5150,6 @@ mod tests {
                 public_key: [0xCC; 32],
                 connected_at: tokio::time::Instant::now(),
                 last_activity: tokio::time::Instant::now(),
-                last_acked_sequence: 0,
             })
             .expect("seed filler peer");
         }

@@ -5,6 +5,7 @@
 //! reads.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dashmap::DashMap;
@@ -15,6 +16,10 @@ use tracing::warn;
 use crate::connection::OutboundMessage;
 use crate::error::TransportError;
 use crate::types::ConnectionId;
+
+/// Bytes that may wait for a client that reads slowly or not at all. The
+/// queue also has a limit in messages, but those can be 2 MiB each.
+const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 
 /// A handle to a live connection, held by the registry.
 ///
@@ -27,8 +32,32 @@ pub struct ConnectionHandle {
     pub remote_addr: SocketAddr,
     /// Sender half of the bounded outbound channel.
     pub outbound_tx: mpsc::Sender<OutboundMessage>,
+    /// Bytes in the outbound channel. The connection actor takes off what it
+    /// sends.
+    pub queued_bytes: Arc<AtomicUsize>,
     /// When this connection was accepted.
     pub connected_at: Instant,
+}
+
+impl ConnectionHandle {
+    /// Queue a message without waiting. Fails when the queue is full or the
+    /// connection is gone.
+    pub(crate) fn try_send(&self, message: OutboundMessage) -> Result<(), &'static str> {
+        let size = message.len();
+        let queued = self.queued_bytes.fetch_add(size, Ordering::AcqRel);
+        let sent = if queued > 0 && queued + size > MAX_QUEUED_BYTES {
+            Err("too many bytes waiting")
+        } else {
+            self.outbound_tx.try_send(message).map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => "no available capacity",
+                mpsc::error::TrySendError::Closed(_) => "channel closed",
+            })
+        };
+        if sent.is_err() {
+            self.queued_bytes.fetch_sub(size, Ordering::AcqRel);
+        }
+        sent
+    }
 }
 
 /// Thread-safe registry of all active connections.
@@ -122,7 +151,7 @@ impl ConnectionRegistry {
             .get(&connection_id)
             .ok_or(TransportError::ConnectionNotFound(connection_id))?;
 
-        handle.outbound_tx.try_send(message).map_err(|e| {
+        handle.try_send(message).map_err(|e| {
             warn!(
                 connection_id = %connection_id,
                 "outbound channel full or closed: {e}",
@@ -142,7 +171,7 @@ impl ConnectionRegistry {
                 continue;
             }
             let msg = OutboundMessage::Text(message.to_owned());
-            if let Err(e) = entry.outbound_tx.try_send(msg) {
+            if let Err(e) = entry.try_send(msg) {
                 warn!(
                     connection_id = %entry.connection_id,
                     "broadcast: outbound channel full or closed: {e}",
@@ -161,5 +190,45 @@ impl ConnectionRegistry {
     #[must_use]
     pub fn connection_ids(&self) -> Vec<ConnectionId> {
         self.connections.iter().map(|r| *r.key()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    /// A client that stopped reading costs the relay a bounded amount of
+    /// memory, and one message always fits.
+    #[test]
+    fn what_waits_for_a_client_is_limited_in_bytes() {
+        let registry = ConnectionRegistry::new(1);
+        let connection_id = ConnectionId(1);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(256);
+        registry
+            .register(ConnectionHandle {
+                connection_id,
+                remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                outbound_tx,
+                queued_bytes: Arc::default(),
+                connected_at: Instant::now(),
+            })
+            .unwrap();
+
+        let photo: Arc<str> = "x".repeat(2 * 1024 * 1024).into();
+        let sent = (0..256)
+            .filter(|_| {
+                let message = OutboundMessage::SharedText(Arc::clone(&photo));
+                registry.send_to(connection_id, message).is_ok()
+            })
+            .count();
+        assert_eq!(sent, 32);
+
+        let handle = registry.unregister(connection_id).unwrap();
+        assert_eq!(
+            handle.queued_bytes.load(Ordering::Acquire),
+            MAX_QUEUED_BYTES
+        );
     }
 }

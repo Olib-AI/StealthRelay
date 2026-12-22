@@ -1,6 +1,4 @@
-use tokio::time::Instant;
-
-use crate::pool::{BufferedMessage, Pool};
+use crate::pool::Pool;
 use crate::server_frame::ServerFrame;
 use crate::types::{ConnectionId, PeerId};
 
@@ -27,8 +25,7 @@ pub struct Router;
 impl Router {
     /// Route a `Forward` frame from `sender_peer_id` to the appropriate recipients.
     ///
-    /// Returns `None` if there are no online recipients (messages to offline
-    /// peers are buffered internally for session resumption).
+    /// Returns `None` if none of the recipients is connected.
     ///
     /// # Performance
     ///
@@ -46,9 +43,7 @@ impl Router {
     ) -> Option<RouteResult> {
         let recipients = match target_peer_ids {
             None => Self::broadcast_recipients(pool, sender_peer_id, sender_connection_id),
-            Some(targets) => {
-                Self::targeted_recipients(pool, sender_peer_id, data, targets, sequence)
-            }
+            Some(targets) => Self::targeted_recipients(pool, targets),
         };
 
         if recipients.is_empty() {
@@ -96,61 +91,27 @@ impl Router {
         recipients
     }
 
-    /// Collect targeted recipients, buffering messages for offline peers.
+    /// Collect targeted recipients.
     ///
-    /// When a target is the pool host but the host is currently offline,
-    /// the message is buffered against the host's `peer_id` exactly like
-    /// any other offline target. Buffered host messages will be replayed
-    /// the next time the host completes a `host_auth` rebind, since the
-    /// `host_peer_id` is stable across the disconnect.
-    fn targeted_recipients(
-        pool: &Pool,
-        sender_peer_id: &PeerId,
-        data: &str,
-        targets: &[String],
-        sequence: u64,
-    ) -> Vec<ConnectionId> {
+    /// A target that is not connected is skipped: the relay keeps nothing
+    /// for later, whoever missed something asks the other members for it.
+    fn targeted_recipients(pool: &Pool, targets: &[String]) -> Vec<ConnectionId> {
         let mut recipients = Vec::new();
 
         for target_id_str in targets {
             let target_peer_id = PeerId(target_id_str.clone());
 
-            // Check if target is the host.
-            if pool.host_peer_id == target_peer_id {
-                if let Some(host_conn) = pool.host_connection_id_snapshot() {
-                    recipients.push(host_conn);
-                } else {
-                    // Host offline -- buffer for replay on rebind.
-                    pool.buffer_message(
-                        &target_peer_id,
-                        BufferedMessage {
-                            data: data.as_bytes().to_vec(),
-                            from_peer_id: sender_peer_id.clone(),
-                            sequence,
-                            timestamp: Instant::now(),
-                        },
-                    );
-                }
-                continue;
-            }
-
-            // Check if target is a connected guest.
-            match pool.get_peer(&target_peer_id) {
-                Some(peer) => {
-                    recipients.push(peer.connection_id);
-                }
-                None => {
-                    // Peer not currently connected -- buffer for session resumption.
-                    pool.buffer_message(
-                        &target_peer_id,
-                        BufferedMessage {
-                            data: data.as_bytes().to_vec(),
-                            from_peer_id: sender_peer_id.clone(),
-                            sequence,
-                            timestamp: Instant::now(),
-                        },
-                    );
-                }
+            let connection_id = if pool.host_peer_id == target_peer_id {
+                pool.host_connection_id_snapshot()
+            } else {
+                pool.get_peer(&target_peer_id)
+                    .map(|peer| peer.connection_id)
+            };
+            // Naming someone twice does not send it twice.
+            if let Some(connection_id) = connection_id
+                && !recipients.contains(&connection_id)
+            {
+                recipients.push(connection_id);
             }
         }
 
@@ -184,7 +145,6 @@ mod tests {
             public_key: [0u8; 32],
             connected_at: Instant::now(),
             last_activity: Instant::now(),
-            last_acked_sequence: 0,
         })
         .unwrap();
 
@@ -195,7 +155,6 @@ mod tests {
             public_key: [0u8; 32],
             connected_at: Instant::now(),
             last_activity: Instant::now(),
-            last_acked_sequence: 0,
         })
         .unwrap();
 
@@ -241,26 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn targeted_buffers_for_missing_peer() {
-        let pool = make_pool_with_peers();
-        let result = Router::route(
-            &pool,
-            &PeerId("host".into()),
-            ConnectionId(1),
-            "data",
-            Some(&["nonexistent".into()]),
-            42,
-        );
-
-        // No online recipients (peer is offline), but message should be buffered.
-        assert!(result.is_none());
-
-        let buffered = pool.drain_buffer(&PeerId("nonexistent".into()));
-        assert_eq!(buffered.len(), 1);
-        assert_eq!(buffered[0].sequence, 42);
-    }
-
-    #[test]
     fn broadcast_from_host_excludes_host() {
         let pool = make_pool_with_peers();
         let result = Router::route(
@@ -298,27 +237,42 @@ mod tests {
         assert_eq!(result.recipients[0], ConnectionId(1));
     }
 
+    /// Targets that are gone or never existed get nothing, and nothing is
+    /// kept for them: only the message itself is in memory.
     #[test]
-    fn targeted_mixed_online_and_offline() {
+    fn absent_targets_are_skipped() {
+        let pool = make_pool_with_peers();
+        pool.mark_host_offline();
+        let data = "x".repeat(2 * 1024 * 1024);
+
+        let invented: Vec<String> = (0..64).map(|i| format!("nobody-{i}")).collect();
+        for targets in [invented.as_slice(), &["host".to_owned()]] {
+            let result = Router::route(
+                &pool,
+                &PeerId("p2".into()),
+                ConnectionId(11),
+                &data,
+                Some(targets),
+                1,
+            );
+            assert!(result.is_none());
+        }
+    }
+
+    #[test]
+    fn targeted_reaches_who_is_there_once() {
         let pool = make_pool_with_peers();
         let result = Router::route(
             &pool,
             &PeerId("host".into()),
             ConnectionId(1),
             "mixed",
-            Some(&["p1".into(), "offline-peer".into()]),
+            Some(&["p1".into(), "offline-peer".into(), "p1".into()]),
             10,
         );
 
-        // p1 is online (conn 10), offline-peer is buffered.
-        let result = result.expect("should have at least p1");
-        assert_eq!(result.recipients.len(), 1);
-        assert_eq!(result.recipients[0], ConnectionId(10));
-
-        // Verify offline-peer got buffered.
-        let buffered = pool.drain_buffer(&PeerId("offline-peer".into()));
-        assert_eq!(buffered.len(), 1);
-        assert_eq!(buffered[0].sequence, 10);
+        let result = result.expect("p1 is connected");
+        assert_eq!(result.recipients, vec![ConnectionId(10)]);
     }
 
     #[test]

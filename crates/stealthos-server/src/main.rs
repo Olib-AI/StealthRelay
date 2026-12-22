@@ -366,6 +366,7 @@ async fn run_server(config_path: Option<PathBuf>) -> anyhow::Result<()> {
         max_message_size: config.server.max_message_size,
         handshake_timeout: Duration::from_secs(config.server.handshake_timeout),
         idle_timeout: Duration::from_secs(config.server.idle_timeout),
+        budget: config.rate_limit.connection_budget(),
         tls_cert_path,
         tls_key_path,
         ..TransportConfig::default()

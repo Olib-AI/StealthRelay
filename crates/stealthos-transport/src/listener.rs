@@ -408,10 +408,12 @@ async fn run_actor<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 ) {
     let (outbound_tx, outbound_rx) =
         mpsc::channel::<OutboundMessage>(config.slow_consumer_threshold);
+    let queued_bytes = Arc::default();
     let handle = ConnectionHandle {
         connection_id,
         remote_addr,
         outbound_tx,
+        queued_bytes: Arc::clone(&queued_bytes),
         connected_at: tokio::time::Instant::now(),
     };
     if let Err(e) = registry.register(handle) {
@@ -434,11 +436,14 @@ async fn run_actor<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         connection_id,
         remote_addr,
         outbound_rx,
+        queued_bytes,
         event_tx,
         max_message_size: config.max_message_size,
         idle_timeout: config.idle_timeout,
         heartbeat_interval: config.heartbeat_interval,
         heartbeat_timeout: config.heartbeat_timeout,
+        budget: config.budget,
+        over_budget_timeout: config.over_budget_timeout,
     });
     actor.run(ws_stream).await;
 }

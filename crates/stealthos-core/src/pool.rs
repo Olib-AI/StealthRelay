@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -9,9 +8,6 @@ use tokio::time::Instant;
 use crate::error::PoolError;
 use crate::server_frame::PeerInfo;
 use crate::types::{ConnectionId, PeerId, PoolId};
-
-/// Maximum number of messages buffered per disconnected peer for session resumption.
-const MAX_BUFFERED_MESSAGES: usize = 100;
 
 /// Sentinel `ConnectionId` value used to encode "host currently offline" in
 /// the pool's `host_connection_id` atomic.
@@ -60,7 +56,6 @@ pub struct Pool {
     host_offline_at: Mutex<Option<Instant>>,
     peers: DashMap<PeerId, PoolPeer>,
     invitation_commitments: DashMap<[u8; 16], TokenCommitmentRecord>,
-    message_buffer: DashMap<PeerId, VecDeque<BufferedMessage>>,
     /// Set of Ed25519 public keys that the host has previously approved
     /// to join this pool.
     ///
@@ -99,7 +94,6 @@ pub struct PoolPeer {
     pub public_key: [u8; 32],
     pub connected_at: Instant,
     pub last_activity: Instant,
-    pub last_acked_sequence: u64,
 }
 
 /// Record tracking a token commitment for invitation verification.
@@ -109,14 +103,6 @@ pub struct TokenCommitmentRecord {
     pub max_uses: u8,
     pub use_count: AtomicU8,
     pub created_at: Instant,
-}
-
-/// A message buffered for a temporarily disconnected peer.
-pub struct BufferedMessage {
-    pub data: Vec<u8>,
-    pub from_peer_id: PeerId,
-    pub sequence: u64,
-    pub timestamp: Instant,
 }
 
 impl Pool {
@@ -153,7 +139,6 @@ impl Pool {
             host_offline_at: Mutex::new(None),
             peers: DashMap::new(),
             invitation_commitments: DashMap::new(),
-            message_buffer: DashMap::new(),
             tunnel_exit_enabled: AtomicBool::new(false),
             approved_peers,
         }
@@ -347,7 +332,6 @@ impl Pool {
                 public_key: p.public_key,
                 connected_at: p.connected_at,
                 last_activity: p.last_activity,
-                last_acked_sequence: p.last_acked_sequence,
             }
         })
     }
@@ -485,95 +469,6 @@ impl Pool {
             .retain(|_, record| record.expires_at > now_unix);
     }
 
-    /// Maximum number of distinct peer IDs that can have message buffers.
-    ///
-    /// Prevents an attacker from exhausting memory by targeting arbitrary
-    /// non-existent peer IDs, each of which would create a new buffer entry.
-    const MAX_BUFFER_PEERS: usize = 256;
-
-    /// Buffer a message for a disconnected peer (for session resumption).
-    ///
-    /// Caps the buffer at `MAX_BUFFERED_MESSAGES` per peer, dropping the
-    /// oldest messages when full. Also caps the total number of buffered
-    /// peer IDs at `MAX_BUFFER_PEERS` to prevent memory exhaustion from
-    /// targeted sends to arbitrary non-existent peer IDs.
-    ///
-    /// Uses `VecDeque` so that evicting the oldest message is O(1) via
-    /// `pop_front`, rather than O(n) from `Vec::remove(0)` which shifts
-    /// all remaining elements.
-    pub fn buffer_message(&self, peer_id: &PeerId, message: BufferedMessage) {
-        // Only buffer if the peer_id already has an entry OR we haven't
-        // exceeded the per-pool buffer peer limit.
-        if !self.message_buffer.contains_key(peer_id)
-            && self.message_buffer.len() >= Self::MAX_BUFFER_PEERS
-        {
-            // Silently drop -- we cannot buffer for more peers.
-            return;
-        }
-
-        let mut entry = self.message_buffer.entry(peer_id.clone()).or_default();
-        let buf = entry.value_mut();
-        if buf.len() >= MAX_BUFFERED_MESSAGES {
-            buf.pop_front();
-        }
-        buf.push_back(message);
-    }
-
-    /// Drain buffered messages for a peer that have not yet been acknowledged
-    /// (used on session resumption).
-    ///
-    /// Only returns messages with `sequence > last_acked_sequence` for this
-    /// peer, ensuring that already-acknowledged messages are not replayed.
-    /// The entire buffer entry is removed after filtering.
-    pub fn drain_buffer(&self, peer_id: &PeerId) -> Vec<BufferedMessage> {
-        let last_acked = self
-            .peers
-            .get(peer_id)
-            .map(|p| p.last_acked_sequence)
-            .unwrap_or(0);
-
-        self.message_buffer
-            .remove(peer_id)
-            .map(|(_, buf)| {
-                buf.into_iter()
-                    .filter(|msg| msg.sequence > last_acked)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Update a peer's last acknowledged sequence number.
-    ///
-    /// Only advances the sequence forward (prevents rollback from a stale
-    /// or replayed ack). Returns `true` if the value was updated, `false`
-    /// if the provided sequence was not greater than the current value or
-    /// the peer was not found.
-    pub fn update_last_acked_sequence(&self, peer_id: &PeerId, sequence: u64) -> bool {
-        if let Some(mut peer) = self
-            .peers
-            .get_mut(peer_id)
-            .filter(|p| sequence > p.last_acked_sequence)
-        {
-            peer.last_acked_sequence = sequence;
-            return true;
-        }
-        false
-    }
-
-    /// Prune buffered messages for a peer that have been acknowledged.
-    ///
-    /// Removes all buffered messages with `sequence <= acked_sequence`,
-    /// freeing memory for messages the peer has confirmed receipt of.
-    pub fn prune_buffer(&self, peer_id: &PeerId, acked_sequence: u64) {
-        if let Some(mut entry) = self.message_buffer.get_mut(peer_id) {
-            let buf = entry.value_mut();
-            buf.retain(|msg| msg.sequence > acked_sequence);
-            // If the buffer is now empty, we leave the entry in place.
-            // It will be cleaned up on the next drain_buffer call or
-            // when the peer disconnects.
-        }
-    }
-
     /// Return an iterator over all guest `ConnectionId`s (excluding the host).
     pub fn guest_connection_ids(&self) -> Vec<(PeerId, ConnectionId)> {
         self.peers
@@ -609,7 +504,6 @@ mod tests {
             public_key: [0u8; 32],
             connected_at: Instant::now(),
             last_activity: Instant::now(),
-            last_acked_sequence: 0,
         }
     }
 
@@ -649,143 +543,6 @@ mod tests {
         let pool = make_pool();
         assert!(pool.is_host(ConnectionId(1)));
         assert!(!pool.is_host(ConnectionId(99)));
-    }
-
-    #[test]
-    fn buffer_and_drain() {
-        let pool = make_pool();
-        let peer = PeerId("p1".into());
-
-        // Add peer to pool so drain_buffer can look up last_acked_sequence.
-        pool.add_peer(make_peer("p1", 10)).unwrap();
-
-        for i in 1..=5u8 {
-            pool.buffer_message(
-                &peer,
-                BufferedMessage {
-                    data: vec![i],
-                    from_peer_id: PeerId("sender".into()),
-                    sequence: u64::from(i),
-                    timestamp: Instant::now(),
-                },
-            );
-        }
-
-        let msgs = pool.drain_buffer(&peer);
-        assert_eq!(msgs.len(), 5);
-        // Second drain should be empty.
-        assert!(pool.drain_buffer(&peer).is_empty());
-    }
-
-    #[test]
-    fn buffer_caps_at_max() {
-        let pool = make_pool();
-        let peer = PeerId("p1".into());
-
-        // Add peer to pool so drain_buffer can look up last_acked_sequence.
-        pool.add_peer(make_peer("p1", 10)).unwrap();
-
-        for i in 1..=150u64 {
-            pool.buffer_message(
-                &peer,
-                BufferedMessage {
-                    data: vec![],
-                    from_peer_id: PeerId("s".into()),
-                    sequence: i,
-                    timestamp: Instant::now(),
-                },
-            );
-        }
-
-        let msgs = pool.drain_buffer(&peer);
-        assert_eq!(msgs.len(), MAX_BUFFERED_MESSAGES);
-        // The oldest 50 messages should have been dropped (sequences 1-50).
-        assert_eq!(msgs[0].sequence, 51);
-    }
-
-    #[test]
-    fn drain_buffer_respects_last_acked() {
-        let pool = make_pool();
-        let peer = PeerId("p1".into());
-        pool.add_peer(make_peer("p1", 10)).unwrap();
-
-        // Buffer messages with sequences 1-10.
-        for i in 1..=10u64 {
-            pool.buffer_message(
-                &peer,
-                BufferedMessage {
-                    data: vec![],
-                    from_peer_id: PeerId("s".into()),
-                    sequence: i,
-                    timestamp: Instant::now(),
-                },
-            );
-        }
-
-        // Ack through sequence 7.
-        assert!(pool.update_last_acked_sequence(&peer, 7));
-
-        // Drain should only return messages 8, 9, 10.
-        let msgs = pool.drain_buffer(&peer);
-        assert_eq!(msgs.len(), 3);
-        assert_eq!(msgs[0].sequence, 8);
-        assert_eq!(msgs[2].sequence, 10);
-    }
-
-    #[test]
-    fn update_last_acked_sequence_only_advances() {
-        let pool = make_pool();
-        pool.add_peer(make_peer("p1", 10)).unwrap();
-        let peer = PeerId("p1".into());
-
-        // Advance to 5.
-        assert!(pool.update_last_acked_sequence(&peer, 5));
-        // Verify the value.
-        let p = pool.get_peer(&peer).unwrap();
-        assert_eq!(p.last_acked_sequence, 5);
-
-        // Attempt rollback to 3 -- should be rejected.
-        assert!(!pool.update_last_acked_sequence(&peer, 3));
-        let p = pool.get_peer(&peer).unwrap();
-        assert_eq!(p.last_acked_sequence, 5);
-
-        // Same value -- should also be rejected (not strictly greater).
-        assert!(!pool.update_last_acked_sequence(&peer, 5));
-
-        // Advance to 10 -- should succeed.
-        assert!(pool.update_last_acked_sequence(&peer, 10));
-        let p = pool.get_peer(&peer).unwrap();
-        assert_eq!(p.last_acked_sequence, 10);
-    }
-
-    #[test]
-    fn prune_buffer_removes_acked_messages() {
-        let pool = make_pool();
-        let peer = PeerId("p1".into());
-        pool.add_peer(make_peer("p1", 10)).unwrap();
-
-        for i in 1..=5u64 {
-            pool.buffer_message(
-                &peer,
-                BufferedMessage {
-                    data: vec![],
-                    from_peer_id: PeerId("s".into()),
-                    sequence: i,
-                    timestamp: Instant::now(),
-                },
-            );
-        }
-
-        // Prune messages with sequence <= 3.
-        pool.prune_buffer(&peer, 3);
-
-        // Update ack so drain won't filter further.
-        pool.update_last_acked_sequence(&peer, 0);
-
-        let msgs = pool.drain_buffer(&peer);
-        assert_eq!(msgs.len(), 2);
-        assert_eq!(msgs[0].sequence, 4);
-        assert_eq!(msgs[1].sequence, 5);
     }
 
     #[test]
@@ -836,40 +593,6 @@ mod tests {
         assert_eq!(guests.len(), 2);
         let ids: Vec<u64> = guests.iter().map(|(_, c)| c.0).collect();
         assert!(!ids.contains(&1)); // host connection not included
-    }
-
-    #[test]
-    fn buffer_message_for_unknown_peer_respects_max_buffer_peers() {
-        let pool = make_pool();
-
-        // Fill up to MAX_BUFFER_PEERS distinct peer buffers.
-        for i in 0..Pool::MAX_BUFFER_PEERS {
-            let peer = PeerId(format!("peer-{i}"));
-            pool.buffer_message(
-                &peer,
-                BufferedMessage {
-                    data: vec![],
-                    from_peer_id: PeerId("s".into()),
-                    sequence: 1,
-                    timestamp: Instant::now(),
-                },
-            );
-        }
-
-        // One more distinct peer should be silently dropped.
-        let overflow_peer = PeerId("overflow-peer".into());
-        pool.buffer_message(
-            &overflow_peer,
-            BufferedMessage {
-                data: vec![1],
-                from_peer_id: PeerId("s".into()),
-                sequence: 1,
-                timestamp: Instant::now(),
-            },
-        );
-
-        let msgs = pool.drain_buffer(&overflow_peer);
-        assert!(msgs.is_empty(), "overflow peer buffer should be empty");
     }
 
     #[test]

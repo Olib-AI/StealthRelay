@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use stealthos_core::ratelimit::RateLimitConfig;
+use stealthos_transport::BudgetLimit;
 
 /// Top-level server configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -198,9 +199,17 @@ pub struct RateLimitSection {
     /// Maximum new connections per IP per minute.
     #[serde(default = "default_connections_per_minute")]
     pub connections_per_minute: u32,
-    /// Maximum messages per connection per second.
+    /// Maximum messages per second from one IP, outside a pool.
     #[serde(default = "default_messages_per_second")]
     pub messages_per_second: u32,
+    /// Messages per second one connection may send, in a pool or not. `0`
+    /// for no limit.
+    #[serde(default = "default_connection_messages_per_second")]
+    pub connection_messages_per_second: u32,
+    /// Bytes per second one connection may send, in a pool or not. `0` for
+    /// no limit.
+    #[serde(default = "default_connection_bytes_per_second")]
+    pub connection_bytes_per_second: u32,
     /// Maximum failed auth attempts before IP block.
     #[serde(default = "default_max_failed_auth")]
     pub max_failed_auth: u32,
@@ -271,8 +280,13 @@ const fn default_connections_per_minute() -> u32 {
     30
 }
 const fn default_messages_per_second() -> u32 {
-    // Real-time call media rides the relay; 60 throttled calls (see default.toml).
     500
+}
+const fn default_connection_messages_per_second() -> u32 {
+    3000
+}
+const fn default_connection_bytes_per_second() -> u32 {
+    8_388_608
 }
 const fn default_tunnel_enabled() -> bool {
     true
@@ -397,6 +411,8 @@ impl Default for RateLimitSection {
         Self {
             connections_per_minute: default_connections_per_minute(),
             messages_per_second: default_messages_per_second(),
+            connection_messages_per_second: default_connection_messages_per_second(),
+            connection_bytes_per_second: default_connection_bytes_per_second(),
             max_failed_auth: default_max_failed_auth(),
             block_duration_secs: default_block_duration(),
         }
@@ -436,6 +452,14 @@ impl RateLimitSection {
             escalation_block_secs: self.block_duration_secs * 2,
             failed_attempt_penalty: 3,
             global_max_per_minute: self.connections_per_minute * 10,
+        }
+    }
+
+    /// What the transport lets one connection send.
+    pub const fn connection_budget(&self) -> BudgetLimit {
+        BudgetLimit {
+            messages_per_second: self.connection_messages_per_second,
+            bytes_per_second: self.connection_bytes_per_second,
         }
     }
 }
@@ -577,6 +601,16 @@ impl ServerConfig {
             && let Ok(n) = v.parse()
         {
             self.rate_limit.messages_per_second = n;
+        }
+        if let Ok(v) = std::env::var("STEALTH_RATE_LIMIT__CONNECTION_MESSAGES_PER_SECOND")
+            && let Ok(n) = v.parse()
+        {
+            self.rate_limit.connection_messages_per_second = n;
+        }
+        if let Ok(v) = std::env::var("STEALTH_RATE_LIMIT__CONNECTION_BYTES_PER_SECOND")
+            && let Ok(n) = v.parse()
+        {
+            self.rate_limit.connection_bytes_per_second = n;
         }
         if let Ok(v) = std::env::var("STEALTH_RATE_LIMIT__MAX_FAILED_AUTH")
             && let Ok(n) = v.parse()
@@ -727,6 +761,13 @@ mod tests {
         assert_eq!(rlc.global_max_per_minute, 300);
     }
 
+    /// The transport's tests check calls and photos against its own default.
+    #[test]
+    fn the_default_budget_is_the_transports() {
+        let budget = RateLimitSection::default().connection_budget();
+        assert_eq!(budget, BudgetLimit::default());
+    }
+
     #[test]
     fn transport_tls_defaults_to_none() {
         let cfg = ServerConfig::default();
@@ -759,7 +800,6 @@ mod tests {
         // Explicitly off.
         let cfg: ServerConfig = toml::from_str("[tunnel]\nenabled = false\n").unwrap();
         assert!(!cfg.tunnel.enabled);
-        // Call media needs the higher message rate.
         assert_eq!(RateLimitSection::default().messages_per_second, 500);
     }
 
@@ -837,6 +877,7 @@ mod tests {
             messages_per_second: 20,
             max_failed_auth: 3,
             block_duration_secs: 300,
+            ..RateLimitSection::default()
         };
         let rlc = section.to_rate_limit_config();
         assert_eq!(rlc.connections_per_minute, 10);

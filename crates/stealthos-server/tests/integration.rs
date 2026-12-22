@@ -340,7 +340,6 @@ async fn pool_lifecycle() {
             public_key: [i as u8; 32],
             connected_at: TokioInstant::now(),
             last_activity: TokioInstant::now(),
-            last_acked_sequence: 0,
         })
         .expect("add_peer should succeed");
     }

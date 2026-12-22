@@ -255,7 +255,8 @@ pub enum ServerFrame {
         display_name: String,
     },
 
-    /// Session resumed with buffered messages the client missed.
+    /// Session resumed with messages the client missed. Clients understand
+    /// it, but this relay keeps no messages and never sends it.
     ///
     /// Uses `Vec<BufferedRelayedMessage>` instead of `Vec<ServerFrame>` to
     /// eliminate the recursive type definition. A recursive

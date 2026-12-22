@@ -131,6 +131,8 @@ sequenceDiagram
 
 - **Adaptive proof-of-work** - SHA-256 hashcash with difficulty that scales from 18-bit (~50ms) to 26-bit (~13s) based on request rate
 - **Per-IP rate limiting** - Connection rate, message rate, and failed authentication tracking with IPv6 /48 normalization
+- **Per-connection budget** - Bytes and messages per second for everyone, members of a pool included; a connection above it is slowed down first and closed if it keeps going, without the others noticing
+- **Nothing kept for absent members** - A message goes to who is connected; what waits for a slow reader is limited in bytes
 - **Progressive blocking** - IPs exceeding limits are blocked for configurable durations (default 10 minutes)
 - **JSON depth bomb defense** - Recursive nesting in `SessionResumed` frames is structurally prevented by using flat `BufferedRelayedMessage` types
 - **2 MiB message cap** - Oversized WebSocket messages are rejected before processing, and clients are told the limit when they enter a pool
@@ -443,6 +445,8 @@ See [`config/default.toml`](config/default.toml) for the annotated configuration
 |---------|---------|-------------|
 | `rate_limit.connections_per_minute` | `30` | Maximum new connections per IP per minute |
 | `rate_limit.messages_per_second` | `500` | Maximum messages per second from one IP outside a pool: claiming, signing in, asking to join |
+| `rate_limit.connection_messages_per_second` | `3000` | Messages per second one connection may send, members of a pool included. Whoever sends more is read more slowly, and disconnected after going over for 30 seconds; nobody else is affected. The tunnel gets eight times as much and is only slowed. `0` for no limit |
+| `rate_limit.connection_bytes_per_second` | `8388608` | The same in bytes (8 MiB). A video call with 15 others takes about 2.5 MB |
 | `rate_limit.max_failed_auth` | `5` | Maximum failed authentication attempts per IP before temporary block |
 | `rate_limit.block_duration_secs` | `600` | Duration in seconds an IP stays blocked after exceeding limits (10 min) |
 
@@ -507,7 +511,7 @@ All frames are JSON-encoded with an internally-tagged `frame_type` discriminator
 | `handshake_init` | `client_ephemeral_pk`, `client_identity_pk`, `timestamp`, `signature` | Noise NK handshake step 1 |
 | `claim_server` | `claim_secret`, `host_public_key`, `display_name` | Claim an unclaimed server |
 | `reclaim_server` | `recovery_key`, `new_host_public_key`, `display_name` | Reclaim a server using the recovery key |
-| `ack` | `sequence` | Acknowledge receipt of a sequence number |
+| `ack` | `sequence` | Acknowledge receipt of a sequence number (accepted, no effect) |
 | `heartbeat_ping` | `timestamp` | Client heartbeat |
 | `update_pool_config` | `tunnel_exit_enabled?`, `session_token` | Host toggles per-pool member-tunnel approval |
 | `tunnel_open` | `stream_id`, `destination`, `network`, `initial_window` | Open a tunnel stream to an internet destination |
@@ -529,7 +533,7 @@ All frames are JSON-encoded with an internally-tagged `frame_type` discriminator
 | `peer_joined` | `peer` | A new peer joined the pool |
 | `peer_left` | `peer_id`, `reason` | A peer left the pool |
 | `relayed` | `data`, `from_peer_id`, `sequence` | Relayed E2E encrypted data from another peer |
-| `session_resumed` | `missed_messages[]`, `last_acked_sequence` | Reconnection with buffered messages |
+| `session_resumed` | `missed_messages[]`, `last_acked_sequence` | Not sent by this relay: it keeps no messages for members who are away |
 | `claim_success` | `server_fingerprint`, `message`, `recovery_key` | Server claimed successfully |
 | `claim_rejected` | `reason` | Claim attempt rejected |
 | `error` | `code`, `message` | Error response |

@@ -121,10 +121,17 @@ format = "json"
 # Maximum new connections per IP per minute.
 connections_per_minute = 30
 
-# Maximum messages per connection per second.
-# Raised from 60 to 500 to support real-time voice/video calling.
-# Audio: ~50 frames/sec, Video: ~15 frames/sec, Group calls multiply by peer count.
+# Maximum messages per second from one IP outside a pool: claiming, signing
+# in, asking to join. Members of a pool are not counted here.
 messages_per_second = 500
+
+# What one connection may send per second, members of a pool included. Whoever
+# sends more is read more slowly, and is disconnected after going over for
+# 30 seconds. Nobody else is affected. A video call with 15 others is about
+# 1,200 messages and 2.5 MB per second. The tunnel gets eight times as much
+# and is never disconnected for it. 0 means no limit.
+connection_messages_per_second = 3000
+connection_bytes_per_second = 8388608
 
 # Maximum failed authentication attempts per IP before temporary block.
 max_failed_auth = 5

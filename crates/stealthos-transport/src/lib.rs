@@ -11,6 +11,7 @@
 //! layer is protocol-agnostic — it passes raw text frames to the
 //! application layer without parsing.
 
+pub mod budget;
 pub mod config;
 pub mod connection;
 pub mod connection_registry;
@@ -19,6 +20,7 @@ pub mod listener;
 pub mod server;
 pub mod types;
 
+pub use budget::BudgetLimit;
 pub use config::TransportConfig;
 pub use connection::{ConnectionActor, ConnectionActorParams, ConnectionEvent, OutboundMessage};
 pub use connection_registry::{ConnectionHandle, ConnectionRegistry};

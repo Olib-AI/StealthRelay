@@ -1,7 +1,7 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { ArrowLeft, Lock, Users, User, MessageSquare } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
-import { useChatStore } from '../stores/chat.ts';
+import { openConversation, useChatStore } from '../stores/chat.ts';
 import type { ChatMessage } from '../stores/chat.ts';
 import { useConnectionStore } from '../stores/connection.ts';
 import { usePoolStore } from '../stores/pool.ts';
@@ -35,6 +35,7 @@ function ChatView({ onBack }: ChatViewProps) {
   const localPeerId = useConnectionStore((s) => s.localPeerId);
   const peers = usePoolStore((s) => s.peers);
   const userProfile = usePoolStore((s) => s.userProfile);
+  const conversation = useChatStore(openConversation);
   const totalPrivateUnread = Object.values(unreadPrivate).reduce((sum, n) => sum + n, 0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [securityPeerId, setSecurityPeerId] = useState<string | null>(null);
@@ -390,6 +391,8 @@ function ChatView({ onBack }: ChatViewProps) {
           </div>
 
           <ChatInput
+            key={conversation}
+            conversation={conversation}
             onSendMessage={handleSendMessage}
             onSendPoll={handleSendPoll}
             onSendVoice={handleSendVoice}

@@ -4,7 +4,7 @@ import { resolveReply } from '../protocol/reply.ts';
 import type { ChatMessage } from '../stores/chat.ts';
 import { useConnectionStore } from '../stores/connection.ts';
 import { usePoolStore } from '../stores/pool.ts';
-import { useChatStore } from '../stores/chat.ts';
+import { openConversation, useChatStore } from '../stores/chat.ts';
 import PeerAvatar from './PeerAvatar.tsx';
 import { useState, useRef, useEffect, useMemo } from 'react';
 
@@ -175,7 +175,8 @@ interface MessageBubbleProps {
 function MessageBubble({ message, isGroup }: MessageBubbleProps) {
   const localPeerId = useConnectionStore((s) => s.localPeerId);
   const peers = usePoolStore((s) => s.peers);
-  const setReplyingTo = useChatStore((s) => s.setReplyingTo);
+  const conversationKey = useChatStore(openConversation);
+  const setDraft = useChatStore((s) => s.setDraft);
   const conversation = useChatStore((s) => (isGroup ? s.groupMessages : s.selectedPrivatePeerId ? s.privateMessages[s.selectedPrivatePeerId] : undefined));
   const sender = usePoolStore((s) => s.peers.find((peer) => peer.peerId === message.senderID));
   const senderShown = sender ? shownName(sender) : message.senderName;
@@ -362,7 +363,7 @@ function MessageBubble({ message, isGroup }: MessageBubbleProps) {
           <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
             <button
               type="button"
-              onClick={() => setReplyingTo(message)}
+              onClick={() => setDraft(conversationKey, { replyingTo: message })}
               className="h-5 w-5 rounded-full flex items-center justify-center transition-colors"
               style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-tertiary)' }}
             >

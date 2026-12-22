@@ -425,7 +425,7 @@ All configuration values can be overridden with environment variables using the 
 | `STEALTH_CRYPTO__KEY_DIR` | - | Host identity key directory |
 | `STEALTH_TRUSTED_PROXY__ADDRESSES` | - | Addresses of a [proxy in front of the relay](#behind-a-proxy), comma-separated |
 | `STEALTH_TRUSTED_PROXY__HEADER` | - | Header in which that proxy states the client's address |
-| `STEALTH_TUNNEL__ENABLED` | - | Enable/disable the VPN-like tunnel-exit gateway (default `false`) |
+| `STEALTH_TUNNEL__ENABLED` | - | Enable/disable the VPN-like tunnel-exit gateway (default `true`) |
 | - | `STEALTH_WS_PORT` | Host-side WebSocket port mapping |
 | - | `STEALTH_METRICS_PORT` | Host-side metrics port mapping |
 | - | `CLOUDFLARED_TOKEN` | Cloudflare Tunnel token |

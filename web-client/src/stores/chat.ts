@@ -65,7 +65,8 @@ interface ChatState {
   peerSecurity: Record<string, PeerSecurityInfo>;
   currentView: 'group' | 'private';
   selectedPrivatePeerId: string | null;
-  replyingTo: ChatMessage | null;
+  /** What is being written, for each conversation: it never stands ready in another one. */
+  drafts: Record<string, ChatDraft>;
   addGroupMessage: (msg: ChatMessage) => void;
   addPrivateMessage: (peerId: string, msg: ChatMessage) => void;
   mergeHistory: (messages: ChatMessage[]) => void;
@@ -77,7 +78,7 @@ interface ChatState {
   clearMessages: () => void;
   setCurrentView: (view: 'group' | 'private') => void;
   setSelectedPrivatePeerId: (peerId: string | null) => void;
-  setReplyingTo: (msg: ChatMessage | null) => void;
+  setDraft: (conversation: string, change: Partial<ChatDraft>) => void;
   addReaction: (messageId: string, emoji: string, peerId: string, isGroup: boolean, privatePeerId?: string) => void;
   updatePollVote: (messageId: string, option: string, peerId: string, isGroup: boolean, privatePeerId?: string) => void;
   reset: () => void;
@@ -127,6 +128,15 @@ function updatePollInMessages(messages: ChatMessage[], messageId: string, option
   });
 }
 
+export type ChatDraft = { text: string; replyingTo: ChatMessage | null };
+
+export const EMPTY_DRAFT: ChatDraft = { text: '', replyingTo: null };
+
+/** Names the conversation that is open, for `drafts`. */
+export function openConversation(state: Pick<ChatState, 'currentView' | 'selectedPrivatePeerId'>): string {
+  return state.currentView === 'group' ? 'group' : `private:${state.selectedPrivatePeerId ?? ''}`;
+}
+
 export const useChatStore = create<ChatState>((set) => ({
   groupMessages: [],
   privateMessages: {},
@@ -136,7 +146,7 @@ export const useChatStore = create<ChatState>((set) => ({
   peerSecurity: {},
   currentView: 'group',
   selectedPrivatePeerId: null,
-  replyingTo: null,
+  drafts: {},
   addGroupMessage: (msg) =>
     set((state) => ({
       groupMessages: capMessages([...state.groupMessages, msg]),
@@ -190,10 +200,21 @@ export const useChatStore = create<ChatState>((set) => ({
       else delete security[peerId];
       return { peerSecurity: security };
     }),
-  clearMessages: () => set({ groupMessages: [], privateMessages: {}, unreadGroup: 0, unreadPrivate: {}, replyingTo: null }),
+  clearMessages: () =>
+    set((state) => ({
+      groupMessages: [],
+      privateMessages: {},
+      unreadGroup: 0,
+      unreadPrivate: {},
+      // What was typed stays. What it answered is gone.
+      drafts: Object.fromEntries(Object.entries(state.drafts).map(([key, draft]) => [key, { ...draft, replyingTo: null }])),
+    })),
   setCurrentView: (currentView) => set({ currentView }),
   setSelectedPrivatePeerId: (selectedPrivatePeerId) => set({ selectedPrivatePeerId }),
-  setReplyingTo: (replyingTo) => set({ replyingTo }),
+  setDraft: (conversation, change) =>
+    set((state) => ({
+      drafts: { ...state.drafts, [conversation]: { ...(state.drafts[conversation] ?? EMPTY_DRAFT), ...change } },
+    })),
   addReaction: (messageId, emoji, peerId, isGroup, privatePeerId) =>
     set((state) => {
       if (isGroup) {
@@ -236,6 +257,6 @@ export const useChatStore = create<ChatState>((set) => ({
       peerSecurity: {},
       currentView: 'group',
       selectedPrivatePeerId: null,
-      replyingTo: null,
+      drafts: {},
     }),
 }));

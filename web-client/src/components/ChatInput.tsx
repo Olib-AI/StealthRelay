@@ -1,16 +1,16 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { Send, Smile, BarChart3, X, AtSign, Mic, Square, Image, Play, Pause, Trash2 } from 'lucide-react';
-import { useChatStore } from '../stores/chat.ts';
+import { EMPTY_DRAFT, useChatStore } from '../stores/chat.ts';
+import { fitJpeg, MAX_MEDIA_BASE64, VOICE_BITS_PER_SECOND } from '../utils/media-size.ts';
 import { usePoolStore } from '../stores/pool.ts';
 import { useConnectionStore } from '../stores/connection.ts';
 import EmojiPicker from './EmojiPicker.tsx';
 
-const MAX_IMAGE_SIZE_BYTES = 1400000; // ~1.4MB base64, stays under 2MB relay limit with encryption overhead
 const MAX_IMAGE_DIMENSION = 1920;
 const MAX_VOICE_DURATION_S = 60;
-const JPEG_QUALITY = 0.8;
 
-function compressImage(file: File): Promise<{ base64: string; tooLarge: boolean }> {
+/** Null: it does not fit, however small. */
+function compressImage(file: File): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const img = new window.Image();
     const reader = new FileReader();
@@ -30,34 +30,17 @@ function compressImage(file: File): Promise<{ base64: string; tooLarge: boolean 
           }
         }
 
-        canvas.width = width;
-        canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) { reject(new Error('Canvas context unavailable')); return; }
-        ctx.drawImage(img, 0, 0, width, height);
-
-        // Try progressively lower quality to fit under size limit
-        let quality = JPEG_QUALITY;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        let base64 = dataUrl.split(',')[1] ?? '';
-
-        while (base64.length > MAX_IMAGE_SIZE_BYTES && quality > 0.1) {
-          quality -= 0.1;
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          base64 = dataUrl.split(',')[1] ?? '';
-        }
-
-        if (base64.length > MAX_IMAGE_SIZE_BYTES) {
-          // Further reduce dimensions
-          const scale = Math.sqrt(MAX_IMAGE_SIZE_BYTES / base64.length);
-          canvas.width = Math.round(width * scale);
-          canvas.height = Math.round(height * scale);
+        resolve(fitJpeg((scale, quality) => {
+          canvas.width = Math.max(1, Math.round(width * scale));
+          canvas.height = Math.max(1, Math.round(height * scale));
+          // JPEG has no transparency, and what is behind it would come out black.
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          dataUrl = canvas.toDataURL('image/jpeg', 0.5);
-          base64 = dataUrl.split(',')[1] ?? '';
-        }
-
-        resolve({ base64, tooLarge: base64.length > MAX_IMAGE_SIZE_BYTES });
+          return canvas.toDataURL('image/jpeg', quality).split(',')[1] ?? '';
+        }));
       };
       img.onerror = () => reject(new Error('Failed to load image'));
       img.src = reader.result as string;
@@ -81,14 +64,18 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 interface ChatInputProps {
+  /** The conversation this box belongs to. Another one gets a box of its own. */
+  conversation: string;
   onSendMessage: (text: string, replyTo?: { messageID: string; senderName: string; previewText: string }) => void;
   onSendPoll: (question: string, options: string[], allowVoteChange: boolean) => void;
   onSendVoice: (voiceData: string, voiceDuration: number) => void;
   onSendImage: (imageData: string, caption?: string) => void;
 }
 
-function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: ChatInputProps) {
-  const [text, setText] = useState('');
+function ChatInput({ conversation, onSendMessage, onSendPoll, onSendVoice, onSendImage }: ChatInputProps) {
+  const { text, replyingTo } = useChatStore((s) => s.drafts[conversation] ?? EMPTY_DRAFT);
+  const setDraft = useChatStore((s) => s.setDraft);
+  const setText = useCallback((next: string) => setDraft(conversation, { text: next }), [conversation, setDraft]);
   const [showEmoji, setShowEmoji] = useState(false);
   const [showPoll, setShowPoll] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
@@ -96,8 +83,6 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
   const [pollAllowChange, setPollAllowChange] = useState(true);
   const [showMentions, setShowMentions] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const replyingTo = useChatStore((s) => s.replyingTo);
-  const setReplyingTo = useChatStore((s) => s.setReplyingTo);
   const peers = usePoolStore((s) => s.peers);
   const localPeerId = useConnectionStore((s) => s.localPeerId);
 
@@ -135,6 +120,9 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
     return '';
   }
 
+  /** Goes up when a recording is not wanted any more: called off, or its box is gone. */
+  const recordingRef = useRef(0);
+
   const stopRecording = useCallback(() => {
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
@@ -148,11 +136,16 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
 
   const startRecording = useCallback(async () => {
     setMediaError(null);
+    const recording = ++recordingRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recording !== recordingRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       const mimeType = getPreferredAudioMimeType();
-      const options: MediaRecorderOptions = mimeType ? { mimeType } : {};
+      const options: MediaRecorderOptions = { audioBitsPerSecond: VOICE_BITS_PER_SECOND, ...(mimeType ? { mimeType } : {}) };
       const recorder = new MediaRecorder(stream, options);
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
@@ -165,6 +158,11 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
       recordingStartRef.current = startTime;
 
       recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recording !== recordingRef.current) return;
+        streamRef.current = null;
+        setIsRecording(false);
+        setRecordingDuration(0);
         const chunks = audioChunksRef.current;
         if (chunks.length === 0) return;
         const actualMime = recorder.mimeType || mimeType || 'audio/webm';
@@ -172,10 +170,6 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
         const duration = (Date.now() - recordingStartRef.current) / 1000;
         const url = URL.createObjectURL(blob);
         setVoicePreview({ blob, duration, url });
-        setIsRecording(false);
-        setRecordingDuration(0);
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
       };
 
       recorder.start(100);
@@ -205,12 +199,18 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
     setIsPreviewPlaying(false);
   }
 
-  function cancelRecording() {
+  const abandonRecording = useCallback(() => {
+    recordingRef.current += 1;
     stopRecording();
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  }, [stopRecording]);
+
+  // Another conversation, the lobby, or out of the pool: the microphone goes off with this box.
+  useEffect(() => abandonRecording, [abandonRecording]);
+
+  function cancelRecording() {
+    abandonRecording();
     setIsRecording(false);
     setRecordingDuration(0);
     discardVoicePreview();
@@ -233,7 +233,7 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
     if (!voicePreview) return;
     try {
       const base64 = await blobToBase64(voicePreview.blob);
-      if (base64.length > MAX_IMAGE_SIZE_BYTES) {
+      if (base64.length > MAX_MEDIA_BASE64) {
         setMediaError('Voice message too large to send');
         return;
       }
@@ -261,13 +261,13 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
     }
 
     try {
-      const result = await compressImage(file);
-      if (result.tooLarge) {
+      const base64 = await compressImage(file);
+      if (base64 === null) {
         setMediaError('Image is too large even after compression');
         return;
       }
-      const dataUrl = `data:image/jpeg;base64,${result.base64}`;
-      setImagePreview({ base64: result.base64, dataUrl });
+      const dataUrl = `data:image/jpeg;base64,${base64}`;
+      setImagePreview({ base64, dataUrl });
       setImageCaption('');
     } catch {
       setMediaError('Failed to process image');
@@ -299,10 +299,9 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
       trimmed,
       replyingTo ? { messageID: replyingTo.id, senderName: replyingTo.senderName, previewText: replyingTo.text ?? '' } : undefined,
     );
-    setText('');
-    setReplyingTo(null);
+    setDraft(conversation, EMPTY_DRAFT);
     inputRef.current?.focus();
-  }, [text, replyingTo, onSendMessage, setReplyingTo]);
+  }, [text, replyingTo, onSendMessage, conversation, setDraft]);
 
   function handlePollSubmit() {
     const q = pollQuestion.trim();
@@ -334,19 +333,14 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
   }
 
   function insertMention(name: string) {
-    setText((prev) => {
-      const atIdx = prev.lastIndexOf('@');
-      if (atIdx >= 0) {
-        return prev.slice(0, atIdx) + `@${name} `;
-      }
-      return `${prev}@${name} `;
-    });
+    const atIdx = text.lastIndexOf('@');
+    setText(`${atIdx >= 0 ? text.slice(0, atIdx) : text}@${name} `);
     setShowMentions(false);
     inputRef.current?.focus();
   }
 
   function handleEmojiSelect(emoji: string) {
-    setText((prev) => prev + emoji);
+    setText(text + emoji);
     setShowEmoji(false);
     inputRef.current?.focus();
   }
@@ -360,7 +354,7 @@ function ChatInput({ onSendMessage, onSendPoll, onSendVoice, onSendImage }: Chat
             <p className="text-[12px] text-[#007AFF]">Replying to {replyingTo.senderName}</p>
             <p className="text-[12px] truncate" style={{ color: 'var(--text-secondary)' }}>{replyingTo.text}</p>
           </div>
-          <button type="button" onClick={() => setReplyingTo(null)} style={{ color: 'var(--text-secondary)' }}>
+          <button type="button" onClick={() => setDraft(conversation, { replyingTo: null })} style={{ color: 'var(--text-secondary)' }}>
             <X className="h-4 w-4" />
           </button>
         </div>

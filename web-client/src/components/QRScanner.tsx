@@ -91,7 +91,10 @@ function QRScanner({ onScan, onClose }: QRScannerProps) {
       setTorchSupported(!!caps?.torch);
 
       const video = videoRef.current;
-      if (!video) return true;
+      if (!video) {
+        stopAll();
+        return false;
+      }
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
@@ -251,15 +254,15 @@ function QRScanner({ onScan, onClose }: QRScannerProps) {
         </div>
 
         <div ref={containerRef} className="relative rounded-xl overflow-hidden bg-black w-full" style={{ minHeight: 280, aspectRatio: '4/3' }}>
-          {path === 'native' && (
-            <video
-              ref={videoRef}
-              className="absolute inset-0 w-full h-full object-cover"
-              playsInline
-              muted
-              autoPlay
-            />
-          )}
+          {/* Always here: the scanner needs it before it can say that it works. */}
+          <video
+            ref={videoRef}
+            className="absolute inset-0 w-full h-full object-cover"
+            style={{ visibility: path === 'native' ? 'visible' : 'hidden' }}
+            playsInline
+            muted
+            autoPlay
+          />
           {/* Soft scan-area hint, but we still scan the entire frame */}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div

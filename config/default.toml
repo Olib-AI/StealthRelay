@@ -46,7 +46,9 @@ print_claim_code_to_log = false
 # Maximum number of concurrent WebSocket connections.
 max_connections = 500
 
-# Maximum size of a single WebSocket message in bytes (2 MiB).
+# Maximum size of a single WebSocket message in bytes (2 MiB). A connection
+# that sends more is closed. The app is told this limit when it joins a pool;
+# photos and files need the 2 MiB.
 max_message_size = 2097152
 
 # Seconds of inactivity before a connection is closed (10 minutes).
@@ -160,8 +162,7 @@ connect_timeout_secs = 15
 idle_stream_timeout_secs = 120
 
 # Maximum payload of a single binary tunnel data frame (bytes).
-# Stays well below the 64 KiB WebSocket frame cap to leave room for the
-# 9-byte header and any OS / TLS overhead.
+# Has to fit in max_message_size together with the 9-byte header.
 max_payload_bytes = 32768
 
 # Initial receive window the server grants the member (bytes). Bounds how

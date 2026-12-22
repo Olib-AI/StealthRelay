@@ -130,6 +130,9 @@ pub struct MessageHandler {
     host_server_urls: DashMap<PoolId, String>,
     /// Maximum peers per pool.
     max_pool_size: usize,
+    /// Largest WebSocket message the transport takes, in bytes. Told to
+    /// clients when they enter a pool.
+    max_message_size: usize,
     /// Maps `token_id` (16 bytes) to `pool_id` for invitation lookup.
     token_to_pool: DashMap<[u8; 16], PoolId>,
     /// Outstanding `PoW` challenges keyed by connection ID.
@@ -186,6 +189,7 @@ impl MessageHandler {
         host_identity: Arc<HostIdentity>,
         server_addr: String,
         max_pool_size: usize,
+        max_message_size: usize,
         claim_state: Arc<Mutex<ClaimState>>,
         key_dir: PathBuf,
         setup_state: Option<Arc<crate::setup::SetupState>>,
@@ -202,6 +206,7 @@ impl MessageHandler {
             server_addr,
             host_server_urls: DashMap::new(),
             max_pool_size,
+            max_message_size,
             token_to_pool: DashMap::new(),
             pending_pow_challenges: DashMap::new(),
             claim_state,
@@ -1009,6 +1014,7 @@ impl MessageHandler {
             let result_frame = ServerFrame::HostAuthSuccess {
                 pool_id,
                 session_token: new_session_token,
+                max_message_size: Some(self.max_message_size),
             };
             self.send_to_connection(connection_id, &result_frame)?;
 
@@ -1095,6 +1101,7 @@ impl MessageHandler {
         let result_frame = ServerFrame::HostAuthSuccess {
             pool_id,
             session_token,
+            max_message_size: Some(self.max_message_size),
         };
         self.send_to_connection(connection_id, &result_frame)
     }
@@ -1991,6 +1998,7 @@ impl MessageHandler {
             peer_id: peer_id.0.clone(),
             peers,
             pool_info,
+            max_message_size: Some(self.max_message_size),
         };
         self.send_to_connection(connection_id, &accepted_frame)?;
 
@@ -2208,6 +2216,7 @@ impl MessageHandler {
                 peer_id: peer_id.0.clone(),
                 peers,
                 pool_info,
+                max_message_size: Some(self.max_message_size),
             };
             self.send_to_connection(pending.connection_id, &accepted_frame)?;
 
@@ -2255,7 +2264,6 @@ impl MessageHandler {
         // target_peer_ids, each triggering a DashMap lookup and potential
         // buffer_message call.
         const MAX_FORWARD_TARGETS: usize = 64;
-        const MAX_FORWARD_DATA_LEN: usize = 2_097_152; // 2 MiB
 
         if let Some(ref targets) = target_peer_ids
             && targets.len() > MAX_FORWARD_TARGETS
@@ -2273,13 +2281,9 @@ impl MessageHandler {
             return Ok(());
         }
 
-        // SECURITY: Validate data payload size at the handler level.
-        // While the transport layer enforces max_message_size on the entire
-        // WebSocket frame, the `data` field within a Forward frame could
-        // still be very large (up to max_message_size minus JSON overhead).
-        // We enforce a tighter limit here to prevent one peer from relaying
-        // excessively large payloads that consume memory across all recipients.
-        if data.len() > MAX_FORWARD_DATA_LEN {
+        // SECURITY: The transport enforces the same limit on the whole
+        // message; checked again here so that it holds without it.
+        if data.len() > self.max_message_size {
             warn!(
                 connection = %connection_id,
                 data_len = data.len(),
@@ -3422,12 +3426,17 @@ mod tests {
     //! draining the outbound `mpsc::Receiver` halves to inspect broadcasts.
 
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
     use stealthos_core::ratelimit::RateLimitConfig;
     use stealthos_core::server_frame::{PoolConfigUpdatedData, UpdatePoolConfigData};
     use stealthos_crypto::HostIdentity;
     use stealthos_transport::ConnectionHandle;
     use tokio::sync::mpsc;
     use uuid::Uuid;
+
+    const TEST_MAX_MESSAGE_SIZE: usize = 2_097_152;
+
+    const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
     /// Bag of harness state — owns the receivers so the test can inspect
     /// what the handler enqueued for each simulated connection.
@@ -3507,6 +3516,7 @@ mod tests {
             host_identity,
             "test:0".to_owned(),
             8,
+            TEST_MAX_MESSAGE_SIZE,
             claim_state,
             key_dir,
             setup_state,
@@ -5181,7 +5191,7 @@ mod tests {
         for i in 0u32..6 {
             let pid = PeerId(format!("filler-{i}"));
             pool.add_peer(PoolPeer {
-                peer_id: pid.clone(),
+                peer_id: pid,
                 connection_id: ConnectionId(9000 + u64::from(i)),
                 display_name: format!("Filler{i}"),
                 public_key: [0xCC; 32],
@@ -5260,6 +5270,113 @@ mod tests {
 
     /// A real unclaimed server's handler and setup page, sharing one claim
     /// state, with one connection registered to send frames from.
+    /// A claimed relay and the identity of the host it is bound to.
+    fn claimed_relay() -> (Arc<MessageHandler>, HostIdentity) {
+        let (owner, pk, _) = fresh_identity();
+        let claim_state = Arc::new(Mutex::new(ClaimState::Claimed {
+            binding: crate::claim::HostBinding {
+                host_public_key: claim::hex_encode(&pk),
+                claimed_at: String::new(),
+                server_fingerprint: String::new(),
+                recovery_key_hash: String::new(),
+            },
+        }));
+        let key_dir = PathBuf::from("/tmp/stealthrelay-test-keydir");
+        let handler = build_handler_with(false, claim_state, key_dir, None);
+        (handler, owner)
+    }
+
+    /// Connect, as a client sees it: the socket and the nonce to sign.
+    fn connect(handler: &MessageHandler, conn: u64) -> (mpsc::Receiver<OutboundMessage>, String) {
+        let mut rx = register_connection(handler, ConnectionId(conn));
+        handler.handle_new_connection(ConnectionId(conn));
+        match drain_frames(&mut rx).remove(0) {
+            Some(ServerFrame::AuthChallenge { nonce }) => (rx, nonce),
+            other => panic!("expected a challenge, got {other:?}"),
+        }
+    }
+
+    /// A signed `host_auth`, as the app sends it.
+    fn host_auth(identity: &HostIdentity, pool_id: Uuid, nonce: &str) -> String {
+        let timestamp = chrono::Utc::now().timestamp();
+        let mut transcript = b"STEALTH_HOST_AUTH_V1:".to_vec();
+        transcript.extend_from_slice(pool_id.as_bytes());
+        transcript.extend_from_slice(&timestamp.to_be_bytes());
+        transcript.extend_from_slice(&Base64::decode_vec(nonce).unwrap());
+        serde_json::json!({
+            "frame_type": "host_auth",
+            "data": {
+                "pool_id": pool_id,
+                "host_public_key": Base64::encode_string(&identity.public_keys().ed25519),
+                "signature": Base64::encode_string(&identity.sign(&transcript)),
+                "timestamp": timestamp,
+                "nonce": nonce,
+            }
+        })
+        .to_string()
+    }
+
+    /// Everyone who enters a pool learns the largest message the relay takes:
+    /// the host the first time and after a reconnect, a guest let in and one
+    /// who returns.
+    #[tokio::test]
+    async fn who_enters_a_pool_is_told_the_message_limit() {
+        let (handler, owner) = claimed_relay();
+        let pool_id = Uuid::now_v7();
+        for conn in [1, 2] {
+            let (mut rx, nonce) = connect(&handler, conn);
+            handler
+                .handle_message(
+                    ConnectionId(conn),
+                    LOCALHOST,
+                    &host_auth(&owner, pool_id, &nonce),
+                )
+                .await
+                .expect("dispatch");
+            let frames = drain_frames(&mut rx);
+            assert!(
+                matches!(
+                    frames.first(),
+                    Some(Some(ServerFrame::HostAuthSuccess {
+                        max_message_size: Some(TEST_MAX_MESSAGE_SIZE),
+                        ..
+                    }))
+                ),
+                "connection {conn}: {frames:?}"
+            );
+            handler.handle_disconnect(ConnectionId(conn));
+        }
+
+        let h = setup_harness();
+        seed_invitation(&h, [0x11; 16], 300, 1);
+        let (pk_b64, _, _, mut newcomer_rx) = waiting_join(&h, 100, [0x11; 16]);
+        host_answers(&h, &pk_b64, true).await;
+
+        let (id, pk, _) = fresh_identity();
+        h.pool_registry
+            .get_pool(h.pool_id)
+            .expect("pool")
+            .approve_peer(pk);
+        let mut returning_rx = register_connection(&h.handler, ConnectionId(101));
+        let now = chrono::Utc::now().timestamp();
+        let frame = build_member_rejoin(&id, h.pool_id.0, now, "Back");
+        dispatch_rejoin(&h.handler, ConnectionId(101), &frame).await;
+
+        for rx in [&mut newcomer_rx, &mut returning_rx] {
+            let frames = drain_frames(rx);
+            assert!(
+                matches!(
+                    frames.first(),
+                    Some(Some(ServerFrame::JoinAccepted {
+                        max_message_size: Some(TEST_MAX_MESSAGE_SIZE),
+                        ..
+                    }))
+                ),
+                "{frames:?}"
+            );
+        }
+    }
+
     struct ClaimHarness {
         handler: Arc<MessageHandler>,
         setup: Arc<crate::setup::SetupState>,

@@ -432,6 +432,7 @@ async fn run_server(config_path: Option<PathBuf>) -> anyhow::Result<()> {
             host_identity,
             config.server.ws_bind.clone(),
             config.pool.max_pool_size,
+            config.server.max_message_size,
             shared_claim,
             key_dir.clone(),
             Some(setup_state_for_handler),

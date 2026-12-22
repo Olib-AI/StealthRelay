@@ -242,7 +242,7 @@ metrics_bind = "127.0.0.1:9091"
 setup_bind = "$EffectiveSetupBind"
 setup_window_secs = 3600
 max_connections = 500
-max_message_size = 65536
+max_message_size = 2097152
 idle_timeout = 600
 handshake_timeout = 10
 
@@ -464,6 +464,21 @@ function Do-Uninstall {
 
 # ── Update ────────────────────────────────────────────────────────────────────
 
+# Installers up to 0.6.2 wrote a limit of 64 KiB, and the relay closes the
+# connection of whoever sends a photo above it. Only that exact line is changed:
+# any other value is the owner's.
+function Update-MessageLimit {
+    if (-not (Test-Path $ConfigPath)) { return }
+
+    $untouched = '(?m)^max_message_size = 65536(?=\r?$)'
+    $config = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
+    if ($config -notmatch $untouched) { return }
+
+    $config = $config -replace $untouched, 'max_message_size = 2097152'
+    Set-Content -Path $ConfigPath -Value $config -Encoding UTF8 -NoNewline
+    Write-Success "Message limit in $ConfigPath raised from 64 KiB to 2 MiB"
+}
+
 function Do-Update {
     Write-Host "StealthOS Relay - Update" -ForegroundColor White
     Write-Host ""
@@ -477,6 +492,7 @@ function Do-Update {
 
     Stop-RelayService
     Install-Binary -SourcePath $downloadPath
+    Update-MessageLimit
     Start-RelayService
 
     Write-Host ""

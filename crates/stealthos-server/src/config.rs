@@ -664,6 +664,58 @@ mod tests {
         assert_eq!(deserialized.pool.max_pools, cfg.pool.max_pools);
     }
 
+    fn repo_file(path: &str) -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::read_to_string(root.join(path)).expect(path)
+    }
+
+    /// The config an installer writes, between `start` and `end` in the
+    /// script, with the values the script fills in left as `true`.
+    fn installer_config(script: &str, start: &str, end: &str) -> String {
+        let script = repo_file(script);
+        let (_, rest) = script.split_once(start).expect("start of the config");
+        let (config, _) = rest.split_once(end).expect("end of the config");
+        config
+            .lines()
+            .map(|line| match line.split_once(" = $") {
+                Some((key, _)) => format!("{key} = true\n"),
+                None => format!("{line}\n"),
+            })
+            .collect()
+    }
+
+    /// Installers write their own copy of the defaults, so a default that
+    /// changes must change there too, or an installed relay keeps the old one.
+    #[test]
+    fn installers_write_the_default_values() {
+        // Chosen at install time, or different on purpose: a person reads
+        // the log of an installed relay, not a log collector.
+        const DIFFERENT: [&str; 3] = ["server.setup_bind", "crypto.key_dir", "logging.format"];
+        let defaults: toml::Table = toml::from_str(&repo_file("config/default.toml")).unwrap();
+
+        for (script, start, end) in [
+            ("scripts/install.sh", "<< TOML\n", "\nTOML\n"),
+            ("scripts/install.ps1", "$configContent = @\"\n", "\n\"@\n"),
+        ] {
+            let config = installer_config(script, start, end);
+            let written: toml::Table = toml::from_str(&config).unwrap();
+            let mut compared = 0;
+            for (section, keys) in &written {
+                for (key, value) in keys.as_table().expect("a section") {
+                    let name = format!("{section}.{key}");
+                    let default = defaults.get(section).and_then(|keys| keys.get(key));
+                    if let Some(default) = default
+                        && !DIFFERENT.contains(&name.as_str())
+                    {
+                        assert_eq!(value, default, "{name} in {script}");
+                        compared += 1;
+                    }
+                }
+            }
+            assert!(compared > 10, "only {compared} keys found in {script}");
+        }
+    }
+
     #[test]
     fn rate_limit_config_derived_fields() {
         let section = RateLimitSection::default();

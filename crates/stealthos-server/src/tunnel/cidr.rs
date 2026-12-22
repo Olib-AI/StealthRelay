@@ -259,7 +259,7 @@ mod tests {
             ],
             &mut warns,
         );
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
         assert!(set.contains("10.1.2.3".parse::<Ipv4Addr>().unwrap().into()));
         assert!(set.contains("10.255.255.255".parse::<Ipv4Addr>().unwrap().into()));
         assert!(set.contains("192.168.0.1".parse::<Ipv4Addr>().unwrap().into()));
@@ -273,7 +273,7 @@ mod tests {
     fn ipv4_partial_byte_prefix() {
         let mut warns = Vec::new();
         let set = CidrSet::from_strings(&["172.16.0.0/12".to_owned()], &mut warns);
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
         assert!(set.contains("172.16.0.1".parse::<Ipv4Addr>().unwrap().into()));
         assert!(set.contains("172.31.255.255".parse::<Ipv4Addr>().unwrap().into()));
         assert!(!set.contains("172.32.0.0".parse::<Ipv4Addr>().unwrap().into()));
@@ -291,7 +291,7 @@ mod tests {
             ],
             &mut warns,
         );
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
         assert!(set.contains("::1".parse::<Ipv6Addr>().unwrap().into()));
         assert!(set.contains("fc00::1".parse::<Ipv6Addr>().unwrap().into()));
         assert!(set.contains("fdff:ffff:ffff::1".parse::<Ipv6Addr>().unwrap().into()));
@@ -353,7 +353,7 @@ mod tests {
             ],
             &mut warns,
         );
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
 
         for spelling in [
             "::ffff:10.0.0.1",        // IPv4-mapped
@@ -390,7 +390,7 @@ mod tests {
         let v4_set = CidrSet::from_strings(&["0.0.0.1/32".to_owned()], &mut warns);
         assert!(!v4_set.contains_any_form("::1".parse().unwrap()));
         assert!(!v4_set.contains_any_form("::".parse().unwrap()));
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
     }
 
     /// An IPv6 deny entry written in mapped form catches plain IPv4 too.
@@ -398,7 +398,7 @@ mod tests {
     fn ipv6_mapped_deny_entry_catches_plain_ipv4() {
         let mut warns = Vec::new();
         let set = CidrSet::from_strings(&["::ffff:10.0.0.0/104".to_owned()], &mut warns);
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
         assert!(set.contains_any_form("10.1.2.3".parse().unwrap()));
         assert!(!set.contains_any_form("11.1.2.3".parse().unwrap()));
     }
@@ -409,7 +409,7 @@ mod tests {
     fn allowlist_matching_stays_exact() {
         let mut warns = Vec::new();
         let set = CidrSet::from_strings(&["8.8.8.8/32".to_owned()], &mut warns);
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
         // Canonicalized mapped form is the same host, so it passes.
         assert!(set.contains(canonicalize("::ffff:8.8.8.8".parse().unwrap())));
         // 6to4 is a different host (a relay), so it does not.
@@ -420,7 +420,7 @@ mod tests {
     fn host_address_without_prefix() {
         let mut warns = Vec::new();
         let set = CidrSet::from_strings(&["127.0.0.1".to_owned()], &mut warns);
-        assert!(warns.is_empty());
+        assert_eq!(warns, Vec::<String>::new());
         assert!(set.contains("127.0.0.1".parse::<Ipv4Addr>().unwrap().into()));
         assert!(!set.contains("127.0.0.2".parse::<Ipv4Addr>().unwrap().into()));
     }

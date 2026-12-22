@@ -48,7 +48,7 @@ impl Default for TransportConfig {
         Self {
             ws_bind_addr: SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 8443),
             max_connections: 500,
-            max_message_size: 65_536, // 64 KiB
+            max_message_size: 2_097_152, // 2 MiB
             handshake_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_mins(10),
             heartbeat_interval: Duration::from_secs(30),

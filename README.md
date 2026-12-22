@@ -133,7 +133,7 @@ sequenceDiagram
 - **Per-IP rate limiting** - Connection rate, message rate, and failed authentication tracking with IPv6 /48 normalization
 - **Progressive blocking** - IPs exceeding limits are blocked for configurable durations (default 10 minutes)
 - **JSON depth bomb defense** - Recursive nesting in `SessionResumed` frames is structurally prevented by using flat `BufferedRelayedMessage` types
-- **64 KB message cap** - Oversized WebSocket frames are rejected before processing
+- **2 MiB message cap** - Oversized WebSocket messages are rejected before processing, and clients are told the limit when they enter a pool
 - **Connection registry cleanup** - Connections are properly unregistered on disconnect, preventing `active_count` drift from blocking new connections
 
 ### Operations
@@ -389,7 +389,7 @@ See [`config/default.toml`](config/default.toml) for the annotated configuration
 | `server.setup_window_secs` | `3600` | Seconds after startup during which the setup page serves the claim code. `0` disables the expiry |
 | `server.print_claim_code_to_log` | `false` | Print the claim code to stderr even when stderr is not a terminal. Off by default: the code stays valid until the server is claimed, so a captured log holds a live credential. Use `stealth-relay claim-code` instead |
 | `server.max_connections` | `500` | Maximum number of concurrent WebSocket connections |
-| `server.max_message_size` | `65536` | Maximum size of a single WebSocket message in bytes (64 KiB) |
+| `server.max_message_size` | `2097152` | Maximum size of a single WebSocket message in bytes (2 MiB). A connection that sends more is closed, so a lower value stops photos and files. Installers up to 0.6.2 wrote `65536`; `--update` corrects that line if it was never changed |
 | `server.idle_timeout` | `600` | Seconds of inactivity before a connection is closed (10 min) |
 | `server.handshake_timeout` | `10` | Seconds allowed for a client to complete the WebSocket handshake |
 
@@ -420,7 +420,7 @@ See [`config/default.toml`](config/default.toml) for the annotated configuration
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `rate_limit.connections_per_minute` | `30` | Maximum new connections per IP per minute |
-| `rate_limit.messages_per_second` | `60` | Maximum messages per connection per second |
+| `rate_limit.messages_per_second` | `500` | Maximum messages per second from one IP outside a pool: claiming, signing in, asking to join |
 | `rate_limit.max_failed_auth` | `5` | Maximum failed authentication attempts per IP before temporary block |
 | `rate_limit.block_duration_secs` | `600` | Duration in seconds an IP stays blocked after exceeding limits (10 min) |
 
@@ -435,7 +435,7 @@ On by default. The relay opens TCP/UDP sockets to internet destinations on behal
 | `tunnel.max_streams_global` | `4096` | Server-wide cap |
 | `tunnel.connect_timeout_secs` | `15` | Per-stream upstream connect timeout |
 | `tunnel.idle_stream_timeout_secs` | `120` | Idle-stream eviction |
-| `tunnel.max_payload_bytes` | `32768` | Max binary `tunnel_data` payload per frame (header is 9 bytes, fits under the 64 KiB WS cap) |
+| `tunnel.max_payload_bytes` | `32768` | Max binary `tunnel_data` payload per frame (the header adds 9 bytes, and both have to fit in `server.max_message_size`) |
 | `tunnel.initial_receive_window` | `262144` | Bytes the relay buffers per stream before back-pressuring upstream reads |
 | `tunnel.window_update_threshold` | `65536` | Bytes consumed before emitting an upstream `tunnel_window_update` |
 | `tunnel.denied_destination_ports` | `[25, 465, 587, 6667]` | Hard-blocked ports (SMTP / IRC by default) |
@@ -499,8 +499,8 @@ All frames are JSON-encoded with an internally-tagged `frame_type` discriminator
 |-------|--------|-------------|
 | `auth_challenge` | `nonce` | Server-issued per-connection nonce for HostAuth replay protection |
 | `server_hello` | `server_ephemeral_pk`, `server_identity_pk`, `pow_challenge?`, `timestamp`, `signature` | Noise NK handshake step 2 with optional PoW challenge |
-| `host_auth_success` | `pool_id`, `session_token` | Pool created, session token issued |
-| `join_accepted` | `session_token`, `peer_id`, `peers[]`, `pool_info` | Join approved with current pool state |
+| `host_auth_success` | `pool_id`, `session_token`, `max_message_size?` | Pool created, session token issued. `max_message_size` is `server.max_message_size` in bytes; relays up to 0.6.2 leave it out |
+| `join_accepted` | `session_token`, `peer_id`, `peers[]`, `pool_info`, `max_message_size?` | Join approved with current pool state |
 | `join_rejected` | `reason` | Join request denied |
 | `join_request_for_host` | `client_public_key`, `token_id`, `proof`, `timestamp`, `nonce`, `display_name` | Forwarded join request for host approval |
 | `invitation_created` | `token_id`, `url`, `expires_at` | Invitation token generated |

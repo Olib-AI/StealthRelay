@@ -239,8 +239,8 @@ if [[ "$HAS_WEBSOCAT" == "true" ]]; then
     fi
 
     # T3.3: Server rejects oversized messages
-    # Generate a message larger than 64KB
-    LARGE_MSG=$(python3 -c "print('{\"frame_type\":\"forward\",\"data\":{\"data\":\"' + 'A'*70000 + '\"}}')" 2>/dev/null || true)
+    # Generate a message larger than 2 MiB
+    LARGE_MSG=$(python3 -c "print('{\"frame_type\":\"forward\",\"data\":{\"data\":\"' + 'A'*2200000 + '\"}}')" 2>/dev/null || true)
     if [[ -n "$LARGE_MSG" ]]; then
         OVERSIZE_RESULT=$(echo "$LARGE_MSG" | timeout 3 websocat -1 "$WS_URL" 2>&1 || true)
         if echo "$OVERSIZE_RESULT" | grep -qi "close\|error\|reset\|broken"; then

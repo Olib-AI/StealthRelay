@@ -89,6 +89,7 @@ impl AppState {
             host_identity,
             server_addr,
             max_pool_size,
+            config.server.max_message_size,
             placeholder_claim,
             PathBuf::from(&config.crypto.key_dir),
             None, // No setup state for the placeholder handler

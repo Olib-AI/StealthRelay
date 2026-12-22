@@ -311,7 +311,7 @@ metrics_bind = "127.0.0.1:9091"
 setup_bind = "${SETUP_BIND}"
 setup_window_secs = 3600
 max_connections = 500
-max_message_size = 65536
+max_message_size = 2097152
 idle_timeout = 600
 handshake_timeout = 10
 
@@ -751,6 +751,21 @@ do_uninstall() {
 
 # ── Update ────────────────────────────────────────────────────────────────────
 
+# Installers up to 0.6.2 wrote a limit of 64 KiB, and the relay closes the
+# connection of whoever sends a photo above it. Only that exact line is changed:
+# any other value is the owner's.
+raise_message_limit() {
+    local old="max_message_size = 65536" new="max_message_size = 2097152"
+    if ! grep -qx "$old" "$CONFIG_PATH" 2>/dev/null; then
+        return
+    fi
+
+    $SUDO_CMD cp -p "$CONFIG_PATH" "${CONFIG_PATH}.new"
+    sed "s/^${old}\$/${new}/" "$CONFIG_PATH" | $SUDO_CMD tee "${CONFIG_PATH}.new" > /dev/null
+    $SUDO_CMD mv "${CONFIG_PATH}.new" "$CONFIG_PATH"
+    success "Message limit in ${CONFIG_PATH} raised from 64 KiB to 2 MiB"
+}
+
 do_update() {
     echo -e "${BOLD}StealthOS Relay — Update${NC}"
     echo ""
@@ -765,6 +780,7 @@ do_update() {
     stop_service
 
     install_binary
+    raise_message_limit
 
     if [ "$OS" = "linux" ] && [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]; then
         $SUDO_CMD systemctl start "$SERVICE_NAME"

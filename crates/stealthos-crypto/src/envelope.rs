@@ -698,6 +698,6 @@ mod tests {
 
         let env = client.encrypt(b"", b"").unwrap();
         let pt = server.decrypt(&env, b"").unwrap();
-        assert!(pt.is_empty());
+        assert_eq!(pt, b"");
     }
 }

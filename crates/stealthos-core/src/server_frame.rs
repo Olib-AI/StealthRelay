@@ -204,6 +204,11 @@ pub enum ServerFrame {
     HostAuthSuccess {
         pool_id: Uuid,
         session_token: String,
+        /// Largest WebSocket message this relay takes, in bytes. Clients
+        /// that predate the field ignore it; a relay that predates it
+        /// leaves it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_message_size: Option<usize>,
     },
 
     /// Join request accepted.
@@ -212,6 +217,9 @@ pub enum ServerFrame {
         peer_id: String,
         peers: Vec<PeerInfo>,
         pool_info: PoolInfo,
+        /// As in [`Self::HostAuthSuccess`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_message_size: Option<usize>,
     },
 
     /// Join request rejected.
@@ -718,6 +726,22 @@ mod tests {
             ServerFrame::Forward { sequence, .. } => assert_eq!(sequence, 42),
             other => panic!("unexpected variant: {other:?}"),
         }
+    }
+
+    /// Frames of a relay that predates `max_message_size` still parse, and
+    /// the field is left out rather than sent as null.
+    #[test]
+    fn max_message_size_is_optional() {
+        let old = r#"{"frame_type":"host_auth_success","data":{"pool_id":"01890a5d-ac96-774b-bcce-b302099a8057","session_token":"t"}}"#;
+        let parsed: ServerFrame = serde_json::from_str(old).expect("deserialize");
+        assert!(matches!(
+            parsed,
+            ServerFrame::HostAuthSuccess {
+                max_message_size: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&parsed).expect("serialize"), old);
     }
 
     #[test]

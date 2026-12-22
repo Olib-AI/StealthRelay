@@ -21,6 +21,10 @@ use crate::types::ConnectionId;
 /// queue also has a limit in messages, but those can be 2 MiB each.
 const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 
+/// Pieces of long transfers (32 KiB each) that wait for one client. Whoever
+/// has more waits with it, so this only has to keep the client's socket busy.
+pub(crate) const BULK_QUEUE_CAPACITY: usize = 32;
+
 /// A handle to a live connection, held by the registry.
 ///
 /// Cloning is cheap — the `mpsc::Sender` uses an `Arc` internally.
@@ -32,6 +36,9 @@ pub struct ConnectionHandle {
     pub remote_addr: RemoteAddr,
     /// Sender half of the bounded outbound channel.
     pub outbound_tx: mpsc::Sender<OutboundMessage>,
+    /// Sender half of the channel for long transfers. Everything in
+    /// `outbound_tx` goes first.
+    pub bulk_tx: mpsc::Sender<OutboundMessage>,
     /// Bytes in the outbound channel. The connection actor takes off what it
     /// sends.
     pub queued_bytes: Arc<AtomicUsize>,
@@ -160,6 +167,31 @@ impl ConnectionRegistry {
         })
     }
 
+    /// Queue a piece of a long transfer, waiting for room: it goes as fast as
+    /// the client reads, and takes no room from the pool's messages. Pieces
+    /// arrive in order, but anything sent with [`Self::send_to`] overtakes them.
+    ///
+    /// # Errors
+    ///
+    /// - [`TransportError::ConnectionNotFound`] if no connection with the
+    ///   given ID exists.
+    /// - [`TransportError::SendFailed`] if the connection ended meanwhile.
+    pub async fn send_bulk(
+        &self,
+        connection_id: ConnectionId,
+        message: OutboundMessage,
+    ) -> Result<(), TransportError> {
+        let bulk_tx = self
+            .connections
+            .get(&connection_id)
+            .map(|handle| handle.bulk_tx.clone())
+            .ok_or(TransportError::ConnectionNotFound(connection_id))?;
+        bulk_tx
+            .send(message)
+            .await
+            .map_err(|_| TransportError::SendFailed)
+    }
+
     /// Broadcast a message to all connections except those in `exclude`.
     ///
     /// Connections whose outbound channels are full are skipped with a
@@ -210,6 +242,7 @@ mod tests {
             .register(ConnectionHandle {
                 connection_id,
                 remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into(),
+                bulk_tx: outbound_tx.clone(),
                 outbound_tx,
                 queued_bytes: Arc::default(),
                 connected_at: Instant::now(),

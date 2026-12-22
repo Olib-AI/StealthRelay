@@ -43,7 +43,7 @@ use tracing::{error, info, warn};
 
 use crate::app::AppState;
 use crate::config::ServerConfig;
-use crate::dispatch::{ConnectionDispatcher, Frame};
+use crate::dispatch::{ConnectionDispatcher, Frame, Message};
 
 /// `StealthOS` Relay Server -- zero-knowledge WebSocket relay.
 #[derive(Parser)]
@@ -502,11 +502,31 @@ async fn run_server(config_path: Option<PathBuf>) -> anyhow::Result<()> {
     let mut shutdown_rx = state.shutdown_rx.clone();
     let mut dispatcher = {
         let handler = Arc::clone(&handler);
+        let registry = Arc::clone(&event_loop_registry);
         ConnectionDispatcher::new(move |frame: Frame| {
             let handler = Arc::clone(&handler);
+            let registry = Arc::clone(&registry);
             async move {
+                let text = match frame.message {
+                    Message::Text(text) => text,
+                    Message::Binary(payload) => {
+                        // SECURITY: binary frames before authentication are a
+                        // policy violation. The handler returns `false` in
+                        // that case; we close the WebSocket with code 1008.
+                        if !handler.handle_binary_frame(frame.connection_id, &payload) {
+                            let _ = registry.send_to(
+                                frame.connection_id,
+                                stealthos_transport::connection::OutboundMessage::Close(
+                                    1008,
+                                    "binary frame before authentication".to_owned(),
+                                ),
+                            );
+                        }
+                        return;
+                    }
+                };
                 if let Err(e) = handler
-                    .handle_message(frame.connection_id, frame.remote_addr, &frame.message)
+                    .handle_message(frame.connection_id, frame.remote_addr, &text)
                     .await
                 {
                     warn!(
@@ -554,25 +574,22 @@ async fn run_server(config_path: Option<PathBuf>) -> anyhow::Result<()> {
                         message,
                         remote_addr,
                     }) => {
-                        dispatcher.dispatch(Frame { connection_id, remote_addr, message });
+                        dispatcher.dispatch(Frame {
+                            connection_id,
+                            remote_addr,
+                            message: Message::Text(message),
+                        });
                     }
                     Some(ConnectionEvent::BinaryReceived {
                         connection_id,
                         payload,
-                        remote_addr: _,
+                        remote_addr,
                     }) => {
-                        // SECURITY: binary frames before authentication are a
-                        // policy violation. The handler returns `false` in
-                        // that case; we close the WebSocket with code 1008.
-                        if !handler.handle_binary_frame(connection_id, &payload) {
-                            let _ = event_loop_registry.send_to(
-                                connection_id,
-                                stealthos_transport::connection::OutboundMessage::Close(
-                                    1008,
-                                    "binary frame before authentication".to_owned(),
-                                ),
-                            );
-                        }
+                        dispatcher.dispatch(Frame {
+                            connection_id,
+                            remote_addr,
+                            message: Message::Binary(payload),
+                        });
                     }
                     Some(ConnectionEvent::Disconnected {
                         connection_id,

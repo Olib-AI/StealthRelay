@@ -21,7 +21,7 @@ use stealthos_core::router::Router;
 use stealthos_core::server_frame::{
     MemberRejoinData, PeerInfo, PoolConfigUpdatedData, PoolHostStatusData, PoolInfo,
     PowChallengeFrame, PowSolutionFrame, ServerFrame, TunnelCloseData, TunnelDnsQueryData,
-    TunnelOpenData, TunnelWindowUpdateData, UpdatePoolConfigData,
+    TunnelWindowUpdateData, UpdatePoolConfigData,
 };
 use stealthos_core::types::{ConnectionId, PeerId, PoolId};
 use stealthos_core::{Pool, PoolRegistry};
@@ -576,7 +576,10 @@ impl MessageHandler {
             }
 
             // ── Tunnel control plane (Client -> Server) ─────────────────
-            ServerFrame::TunnelOpen(data) => self.handle_tunnel_open(connection_id, data).await,
+            ServerFrame::TunnelOpen(data) => {
+                self.tunnel_gateway.handle_open(connection_id, data);
+                Ok(())
+            }
             ServerFrame::TunnelClose(data) => {
                 self.handle_tunnel_close(connection_id, &data);
                 Ok(())
@@ -586,7 +589,8 @@ impl MessageHandler {
                 Ok(())
             }
             ServerFrame::TunnelDnsQuery(data) => {
-                self.handle_tunnel_dns_query(connection_id, data).await
+                self.handle_tunnel_dns_query(connection_id, data);
+                Ok(())
             }
 
             // ── Server -> Client frames (should never arrive from a client) ──
@@ -623,15 +627,6 @@ impl MessageHandler {
     // Tunnel-exit gateway dispatch
     // -----------------------------------------------------------------------
 
-    async fn handle_tunnel_open(
-        &self,
-        connection_id: ConnectionId,
-        data: TunnelOpenData,
-    ) -> Result<(), anyhow::Error> {
-        self.tunnel_gateway.handle_open(connection_id, data).await;
-        Ok(())
-    }
-
     fn handle_tunnel_close(&self, connection_id: ConnectionId, data: &TunnelCloseData) {
         self.tunnel_gateway.handle_close(connection_id, data);
     }
@@ -645,15 +640,11 @@ impl MessageHandler {
             .handle_window_update(connection_id, data);
     }
 
-    async fn handle_tunnel_dns_query(
-        &self,
-        connection_id: ConnectionId,
-        data: TunnelDnsQueryData,
-    ) -> Result<(), anyhow::Error> {
-        self.tunnel_gateway
-            .handle_dns_query(connection_id, data)
-            .await;
-        Ok(())
+    /// In a task of its own: a lookup can take many seconds, and the streams
+    /// that are open must not wait for it.
+    fn handle_tunnel_dns_query(&self, connection_id: ConnectionId, data: TunnelDnsQueryData) {
+        let gateway = Arc::clone(&self.tunnel_gateway);
+        tokio::spawn(async move { gateway.handle_dns_query(connection_id, data).await });
     }
 
     /// Dispatch a binary WebSocket frame from the connection event loop.
@@ -3548,6 +3539,7 @@ mod tests {
         let handle = ConnectionHandle {
             connection_id: conn,
             remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
+            bulk_tx: tx.clone(),
             outbound_tx: tx,
             queued_bytes: Arc::default(),
             connected_at: tokio::time::Instant::now(),

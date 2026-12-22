@@ -18,9 +18,10 @@
 
 pub mod dns;
 pub mod stream;
+mod upload;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use dashmap::DashMap;
@@ -38,11 +39,12 @@ use stealthos_transport::connection::OutboundMessage;
 use tokio::sync::{Notify, mpsc};
 use tracing::{debug, trace};
 
+use self::upload::Upload;
 use crate::config::TunnelSection;
 
-/// Default capacity of the per-stream outbound mpsc to the destination
-/// socket. Bounded small so a slow destination back-pressures the WS reader.
-const DESTINATION_QUEUE_CAPACITY: usize = 16;
+/// Datagrams that may wait for one destination. More are dropped, which is
+/// what UDP is prepared for.
+const DATAGRAM_QUEUE_CAPACITY: usize = 16;
 
 /// Maximum length of a tunnel error message string. Caps memory usage of a
 /// pathological "message" that the operator could otherwise echo to clients.
@@ -97,17 +99,16 @@ impl TunnelConfig {
 
 /// Per-stream record stored in the [`TunnelGateway`].
 struct StreamEntry {
-    /// `tcp` or `udp`.
-    network: TunnelNetwork,
     /// Pool the connection that owns this stream is authenticated to.
     pool_id: PoolId,
     /// `true` when the stream is owned by the pool host (so it's not
     /// affected by the per-pool `tunnel_exit_enabled` flag flipping off).
     owned_by_host: bool,
-    /// Outbound bytes from the WS toward the destination socket.
-    outbound_tx: mpsc::Sender<Vec<u8>>,
-    /// Cancel signal: tripping this `Notify` causes the stream's
-    /// background task to abort and the destination socket to be torn down.
+    /// What the member sends toward the destination.
+    to_destination: ToDestination,
+    /// Cancel signal: tripping this `Notify` ends the stream's background
+    /// task and tears the destination socket down. Always `notify_one`, which
+    /// is remembered if the task is busy.
     cancel: Arc<Notify>,
     /// Wake signal — tripped when the member tops up the server's
     /// outbound credit so the bridge can resume reading from the destination.
@@ -117,6 +118,11 @@ struct StreamEntry {
     /// Decrements on every binary `tunnel_data` we emit; member's
     /// `tunnel_window_update` adds to it.
     member_credit: Arc<AtomicI64>,
+}
+
+enum ToDestination {
+    Tcp(Arc<Upload>),
+    Udp(mpsc::Sender<Vec<u8>>),
 }
 
 /// Shared tunnel-gateway state.
@@ -170,9 +176,10 @@ impl TunnelGateway {
 
     /// Handle a `tunnel_open` frame. All authorization happens here.
     ///
-    /// Takes `&Arc<Self>` because the spawned bridge task captures a clone of
-    /// the gateway so it can decrement the global counter on completion.
-    pub async fn handle_open(self: &Arc<Self>, connection_id: ConnectionId, data: TunnelOpenData) {
+    /// The stream takes data as soon as this returns: a member sends its first
+    /// bytes right behind the open, before the destination has even been looked
+    /// up. The spawned task holds the gateway to give the stream's slot back.
+    pub fn handle_open(self: &Arc<Self>, connection_id: ConnectionId, data: TunnelOpenData) {
         // Gate 1: server-wide kill switch.
         if !self.config.enabled {
             self.send_close(connection_id, data.stream_id, CloseReason::PolicyDenied);
@@ -267,75 +274,39 @@ impl TunnelGateway {
             return;
         }
 
-        // Resolve destination and run the CIDR check on the *resolved* IP
-        // (not the user-supplied hostname) to defeat DNS-rebinding attacks
-        // against the deny list.
-        let resolved =
-            match dns::resolve_destination(&data.destination, self.config.connect_timeout).await {
-                Ok(addrs) => addrs,
-                Err(dns::ResolveError::Timeout) => {
-                    self.open_streams.fetch_sub(1, Ordering::AcqRel);
-                    self.dec_per_conn(connection_id);
-                    self.send_close(connection_id, data.stream_id, CloseReason::Timeout);
-                    return;
-                }
-                Err(dns::ResolveError::NotFound | dns::ResolveError::Invalid) => {
-                    self.open_streams.fetch_sub(1, Ordering::AcqRel);
-                    self.dec_per_conn(connection_id);
-                    self.send_close(
-                        connection_id,
-                        data.stream_id,
-                        CloseReason::DestinationUnreachable,
-                    );
-                    return;
-                }
-            };
-
-        // Canonicalize before filtering so the socket that gets dialled is the
-        // exact address the policy check passed -- no room for the check and
-        // the connect to disagree about what `::ffff:a.b.c.d` means.
-        let allowed_resolved: Vec<std::net::SocketAddr> = resolved
-            .into_iter()
-            .map(canonical_socket_addr)
-            .filter(|addr| self.is_address_allowed(addr.ip()))
-            .collect();
-        if allowed_resolved.is_empty() {
-            self.open_streams.fetch_sub(1, Ordering::AcqRel);
-            self.dec_per_conn(connection_id);
-            self.send_close(connection_id, data.stream_id, CloseReason::PolicyDenied);
-            return;
-        }
-
-        // Spawn the per-stream bridge task.
-        let (tx, rx) = mpsc::channel::<Vec<u8>>(DESTINATION_QUEUE_CAPACITY);
+        let (to_destination, from_member) = match data.network {
+            TunnelNetwork::Tcp => {
+                let upload = Arc::new(Upload::new(self.config.initial_receive_window));
+                (
+                    ToDestination::Tcp(Arc::clone(&upload)),
+                    stream::FromMember::Tcp(upload),
+                )
+            }
+            TunnelNetwork::Udp => {
+                let (tx, rx) = mpsc::channel(DATAGRAM_QUEUE_CAPACITY);
+                (ToDestination::Udp(tx), stream::FromMember::Udp(rx))
+            }
+        };
         let cancel = Arc::new(Notify::new());
         let wake = Arc::new(Notify::new());
         let member_credit = Arc::new(AtomicI64::new(i64::from(data.initial_window)));
-        let sequence = Arc::new(AtomicU32::new(0));
-
-        let entry = StreamEntry {
-            network: data.network,
-            pool_id,
-            owned_by_host,
-            outbound_tx: tx,
-            cancel: Arc::clone(&cancel),
-            wake: Arc::clone(&wake),
-            member_credit: Arc::clone(&member_credit),
-        };
-        // Insert BEFORE spawning the task so binary frames that race the
-        // open are not racing into a missing entry.
-        self.streams.insert(key, entry);
+        self.streams.insert(
+            key,
+            StreamEntry {
+                pool_id,
+                owned_by_host,
+                to_destination,
+                cancel: Arc::clone(&cancel),
+                wake: Arc::clone(&wake),
+                member_credit: Arc::clone(&member_credit),
+            },
+        );
 
         let bridge = stream::StreamHandle {
             connection_id,
             stream_id: data.stream_id,
-            network: data.network,
-            destinations: allowed_resolved,
-            outbound_rx: rx,
-            cancel: Arc::clone(&cancel),
-            wake: Arc::clone(&wake),
+            wake,
             member_credit,
-            sequence,
             connect_timeout: self.config.connect_timeout,
             idle_timeout: self.config.idle_stream_timeout,
             max_payload_bytes: self.config.max_payload_bytes,
@@ -343,29 +314,84 @@ impl TunnelGateway {
             window_update_threshold: self.config.window_update_threshold,
             connection_registry: Arc::clone(&self.connection_registry),
         };
-
-        // Cleanup on task completion runs through `Arc<TunnelGateway>` so that
-        // a stream that exits cleanly (or because of an error / idle timeout)
-        // releases its slot in the per-connection and global counters.
         let gateway = Arc::clone(self);
         tokio::spawn(async move {
-            bridge.run().await;
-            if gateway.streams.remove(&key).is_some() {
+            let carry = async {
+                match gateway.resolve(&data.destination).await {
+                    Ok(destinations) => bridge.run(&destinations, from_member).await,
+                    Err(reason) => reason,
+                }
+            };
+            let reason = tokio::select! {
+                biased;
+                () = cancel.notified() => CloseReason::Aborted,
+                reason = carry => reason,
+            };
+            // Only this stream: the member may have closed it and used its
+            // number again.
+            let ended = gateway
+                .streams
+                .remove_if(&key, |_, entry| Arc::ptr_eq(&entry.cancel, &cancel));
+            if ended.is_some() {
                 gateway.open_streams.fetch_sub(1, Ordering::AcqRel);
                 gateway.dec_per_conn(connection_id);
             }
+            bridge.say_closed(reason).await;
         });
     }
 
-    /// Handle `tunnel_close` from the member.
+    /// The addresses of a destination that the policy allows. The check runs
+    /// on the *resolved* IP, not on the hostname the member gave, to defeat
+    /// DNS-rebinding attacks against the deny list.
+    async fn resolve(
+        &self,
+        destination: &TunnelDestination,
+    ) -> Result<Vec<std::net::SocketAddr>, CloseReason> {
+        let resolved = dns::resolve_destination(destination, self.config.connect_timeout)
+            .await
+            .map_err(|e| match e {
+                dns::ResolveError::Timeout => CloseReason::Timeout,
+                dns::ResolveError::NotFound | dns::ResolveError::Invalid => {
+                    CloseReason::DestinationUnreachable
+                }
+            })?;
+        // Canonicalize before filtering so the socket that gets dialled is the
+        // exact address the policy check passed -- no room for the check and
+        // the connect to disagree about what `::ffff:a.b.c.d` means.
+        let allowed: Vec<_> = resolved
+            .into_iter()
+            .map(canonical_socket_addr)
+            .filter(|addr| self.is_address_allowed(addr.ip()))
+            .collect();
+        if allowed.is_empty() {
+            return Err(CloseReason::PolicyDenied);
+        }
+        Ok(allowed)
+    }
+
+    /// Handle `tunnel_close` from the member. What it sent before still goes to
+    /// the destination.
     pub fn handle_close(&self, connection_id: ConnectionId, data: &TunnelCloseData) {
         let key = (connection_id, data.stream_id);
-        if let Some((_, entry)) = self.streams.remove(&key) {
-            self.open_streams.fetch_sub(1, Ordering::AcqRel);
-            self.dec_per_conn(connection_id);
-            entry.cancel.notify_waiters();
+        if data.reason == CloseReason::PeerClosed
+            && let Some(entry) = self.streams.get(&key)
+            && let ToDestination::Tcp(upload) = &entry.to_destination
+            && upload.end()
+        {
+            return;
         }
-        // No reply on member-initiated close — the member already knows.
+        self.abort_stream(key);
+    }
+
+    /// End a stream now. Returns false if there is none.
+    fn abort_stream(&self, key: (ConnectionId, u32)) -> bool {
+        let Some((_, entry)) = self.streams.remove(&key) else {
+            return false;
+        };
+        self.open_streams.fetch_sub(1, Ordering::AcqRel);
+        self.dec_per_conn(key.0);
+        entry.cancel.notify_one();
+        true
     }
 
     /// Handle `tunnel_window_update` from the member: grant the server more
@@ -380,7 +406,7 @@ impl TunnelGateway {
             // Wake (NOT cancel) the bridge so it can resume reading from the
             // destination. Using a separate Notify keeps cancellation strictly
             // distinct from credit-refill wake-ups.
-            entry.wake.notify_waiters();
+            entry.wake.notify_one();
         }
     }
 
@@ -522,7 +548,7 @@ impl TunnelGateway {
             return BinaryDispatch::Handled;
         };
 
-        if entry.network != TunnelNetwork::Tcp {
+        let ToDestination::Tcp(upload) = &entry.to_destination else {
             self.send_error(
                 connection_id,
                 Some(stream_id),
@@ -530,34 +556,17 @@ impl TunnelGateway {
                 "tunnel_data on non-tcp stream",
             );
             return BinaryDispatch::Handled;
-        }
+        };
 
-        if data_len == 0 {
-            return BinaryDispatch::Handled;
-        }
-
-        let chunk = payload[TUNNEL_DATA_HEADER_LEN..].to_vec();
-        // try_send: if the destination queue is full, drop the chunk and emit
-        // a backpressure signal. The bounded queue means this only happens
-        // when the destination is genuinely slow.
-        match entry.outbound_tx.try_send(chunk) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                trace!(
-                    connection = %connection_id,
-                    stream = stream_id,
-                    "destination outbound queue full, dropping chunk"
-                );
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                // The bridge task has exited; treat as orphan.
-                self.send_error(
-                    connection_id,
-                    Some(stream_id),
-                    TunnelErrorCode::ProtocolError,
-                    "stream closed",
-                );
-            }
+        if upload.push(&payload[TUNNEL_DATA_HEADER_LEN..]).is_err() {
+            drop(entry);
+            self.abort_stream(key);
+            self.send_error(
+                connection_id,
+                Some(stream_id),
+                TunnelErrorCode::ProtocolError,
+                "more data than the window allows",
+            );
         }
         BinaryDispatch::Handled
     }
@@ -589,7 +598,7 @@ impl TunnelGateway {
             return BinaryDispatch::Handled;
         };
 
-        if entry.network != TunnelNetwork::Udp {
+        let ToDestination::Udp(datagrams) = &entry.to_destination else {
             self.send_error(
                 connection_id,
                 Some(stream_id),
@@ -597,14 +606,14 @@ impl TunnelGateway {
                 "tunnel_udp on non-udp stream",
             );
             return BinaryDispatch::Handled;
-        }
+        };
 
         if data_len == 0 {
             return BinaryDispatch::Handled;
         }
 
         let datagram = payload[TUNNEL_UDP_HEADER_LEN..].to_vec();
-        match entry.outbound_tx.try_send(datagram) {
+        match datagrams.try_send(datagram) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
                 trace!(
@@ -640,10 +649,7 @@ impl TunnelGateway {
             .map(|e| *e.key())
             .collect();
         for key in keys {
-            if let Some((_, entry)) = self.streams.remove(&key) {
-                self.open_streams.fetch_sub(1, Ordering::AcqRel);
-                entry.cancel.notify_waiters();
-            }
+            self.abort_stream(key);
         }
         self.streams_per_conn.remove(&connection_id);
     }
@@ -663,10 +669,7 @@ impl TunnelGateway {
             .map(|e| *e.key())
             .collect();
         for key in keys {
-            if let Some((_, entry)) = self.streams.remove(&key) {
-                self.open_streams.fetch_sub(1, Ordering::AcqRel);
-                self.dec_per_conn(key.0);
-                entry.cancel.notify_waiters();
+            if self.abort_stream(key) {
                 // Inform the guest that its stream was forcibly closed.
                 self.send_close(key.0, key.1, CloseReason::PolicyDenied);
             }
@@ -974,6 +977,7 @@ mod tests {
             .register(ConnectionHandle {
                 connection_id: host_conn,
                 remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
+                bulk_tx: host_tx.clone(),
                 outbound_tx: host_tx,
                 queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
@@ -983,6 +987,7 @@ mod tests {
             .register(ConnectionHandle {
                 connection_id: guest_conn,
                 remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
+                bulk_tx: guest_tx.clone(),
                 outbound_tx: guest_tx,
                 queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
@@ -1044,6 +1049,23 @@ mod tests {
         out
     }
 
+    /// For answers that come from the stream's own task.
+    async fn wait_for_close(
+        rx: &mut mpsc::Receiver<OutboundMessage>,
+        stream_id: u32,
+    ) -> CloseReason {
+        let deadline = TokioInstant::now() + TokioDuration::from_secs(5);
+        while let Ok(Some(message)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            if let OutboundMessage::Text(text) = message
+                && let Ok(ServerFrame::TunnelClose(d)) = serde_json::from_str(&text)
+                && d.stream_id == stream_id
+            {
+                return d.reason;
+            }
+        }
+        panic!("no tunnel_close for stream {stream_id}");
+    }
+
     fn expect_close(frames: &[ServerFrame], stream_id: u32) -> CloseReason {
         for f in frames {
             if let ServerFrame::TunnelClose(d) = f
@@ -1067,7 +1089,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
         let frames = drain(&mut h.guest_rx);
         let reason = expect_close(&frames, 1);
         assert_eq!(reason, CloseReason::PolicyDenied);
@@ -1091,7 +1113,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
         let frames = drain(&mut h.guest_rx);
         assert_eq!(expect_close(&frames, 5), CloseReason::PolicyDenied);
     }
@@ -1109,6 +1131,7 @@ mod tests {
             .register(ConnectionHandle {
                 connection_id: unauth,
                 remote_addr: SocketAddr::from(([127, 0, 0, 1], 0)).into(),
+                bulk_tx: tx.clone(),
                 outbound_tx: tx,
                 queued_bytes: Arc::default(),
                 connected_at: TokioInstant::now(),
@@ -1124,7 +1147,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(unauth, data).await;
+        h.gateway.handle_open(unauth, data);
         let frames = drain(&mut rx);
         assert_eq!(expect_close(&frames, 7), CloseReason::PolicyDenied);
     }
@@ -1145,9 +1168,11 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 1024,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
-        let frames = drain(&mut h.guest_rx);
-        assert_eq!(expect_close(&frames, 11), CloseReason::PolicyDenied);
+        h.gateway.handle_open(h.guest_conn, data);
+        assert_eq!(
+            wait_for_close(&mut h.guest_rx, 11).await,
+            CloseReason::PolicyDenied
+        );
     }
 
     /// Regression test: an IPv4 deny entry must also stop the IPv6 spellings
@@ -1181,10 +1206,9 @@ mod tests {
                 network: TunnelNetwork::Tcp,
                 initial_window: 1024,
             };
-            h.gateway.handle_open(h.guest_conn, data).await;
-            let frames = drain(&mut h.guest_rx);
+            h.gateway.handle_open(h.guest_conn, data);
             assert_eq!(
-                expect_close(&frames, stream_id),
+                wait_for_close(&mut h.guest_rx, stream_id).await,
                 CloseReason::PolicyDenied,
                 "{address} must be denied"
             );
@@ -1206,41 +1230,41 @@ mod tests {
 
         // 6to4 wrapping an allowed IPv4 is a different host (a relay): denied.
         let mut h = make();
-        h.gateway
-            .handle_open(
-                h.guest_conn,
-                TunnelOpenData {
-                    stream_id: 921,
-                    destination: TunnelDestination::Ipv6 {
-                        address: "2002:cb00:7101::".into(),
-                        port: 80,
-                    },
-                    network: TunnelNetwork::Tcp,
-                    initial_window: 1024,
+        h.gateway.handle_open(
+            h.guest_conn,
+            TunnelOpenData {
+                stream_id: 921,
+                destination: TunnelDestination::Ipv6 {
+                    address: "2002:cb00:7101::".into(),
+                    port: 80,
                 },
-            )
-            .await;
-        let frames = drain(&mut h.guest_rx);
-        assert_eq!(expect_close(&frames, 921), CloseReason::PolicyDenied);
+                network: TunnelNetwork::Tcp,
+                initial_window: 1024,
+            },
+        );
+        assert_eq!(
+            wait_for_close(&mut h.guest_rx, 921).await,
+            CloseReason::PolicyDenied
+        );
 
         // An address outside the allowlist is denied in either spelling.
         let mut h = make();
-        h.gateway
-            .handle_open(
-                h.guest_conn,
-                TunnelOpenData {
-                    stream_id: 922,
-                    destination: TunnelDestination::Ipv6 {
-                        address: "::ffff:198.51.100.7".into(),
-                        port: 80,
-                    },
-                    network: TunnelNetwork::Tcp,
-                    initial_window: 1024,
+        h.gateway.handle_open(
+            h.guest_conn,
+            TunnelOpenData {
+                stream_id: 922,
+                destination: TunnelDestination::Ipv6 {
+                    address: "::ffff:198.51.100.7".into(),
+                    port: 80,
                 },
-            )
-            .await;
-        let frames = drain(&mut h.guest_rx);
-        assert_eq!(expect_close(&frames, 922), CloseReason::PolicyDenied);
+                network: TunnelNetwork::Tcp,
+                initial_window: 1024,
+            },
+        );
+        assert_eq!(
+            wait_for_close(&mut h.guest_rx, 922).await,
+            CloseReason::PolicyDenied
+        );
     }
 
     /// `is_address_allowed` is the shared predicate; check it directly for the
@@ -1279,7 +1303,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 1024,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
         let frames = drain(&mut h.guest_rx);
         assert_eq!(expect_close(&frames, 13), CloseReason::PolicyDenied);
     }
@@ -1313,7 +1337,7 @@ mod tests {
                 network: TunnelNetwork::Tcp,
                 initial_window: 4096,
             };
-            h.gateway.handle_open(h.guest_conn, data).await;
+            h.gateway.handle_open(h.guest_conn, data);
         }
         // The 3rd should hit the per-connection cap.
         let data = TunnelOpenData {
@@ -1325,7 +1349,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
         let frames = drain(&mut h.guest_rx);
         // Look for the resource_exhausted error and the stream_limit close.
         let saw_err = frames.iter().any(|f| {
@@ -1373,7 +1397,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
         // Second open is rejected.
         let data = TunnelOpenData {
             stream_id: 2,
@@ -1384,7 +1408,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
         let frames = drain(&mut h.guest_rx);
         let saw = frames.iter().any(|f| {
             matches!(
@@ -1441,7 +1465,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 1_000_000, // big enough to receive the echo
         };
-        h.gateway.handle_open(h.guest_conn, data).await;
+        h.gateway.handle_open(h.guest_conn, data);
 
         // Push a chunk of data into the stream via a binary tunnel_data frame.
         let chunk: Vec<u8> = (0..8_000u32).map(|i| (i & 0xFF) as u8).collect();
@@ -1552,7 +1576,7 @@ mod tests {
                 network: TunnelNetwork::Tcp,
                 initial_window: 4096,
             };
-            h.gateway.handle_open(h.guest_conn, data).await;
+            h.gateway.handle_open(h.guest_conn, data);
         }
         // Allow the spawn to register entries.
         tokio::time::sleep(TokioDuration::from_millis(50)).await;
@@ -1577,34 +1601,30 @@ mod tests {
         let mut h = build_gw(|c| c.idle_stream_timeout = TokioDuration::from_secs(60));
 
         // Open one host-owned and one guest-owned stream.
-        h.gateway
-            .handle_open(
-                h.host_conn,
-                TunnelOpenData {
-                    stream_id: 1,
-                    destination: TunnelDestination::Ipv4 {
-                        address: "127.0.0.1".into(),
-                        port,
-                    },
-                    network: TunnelNetwork::Tcp,
-                    initial_window: 4096,
+        h.gateway.handle_open(
+            h.host_conn,
+            TunnelOpenData {
+                stream_id: 1,
+                destination: TunnelDestination::Ipv4 {
+                    address: "127.0.0.1".into(),
+                    port,
                 },
-            )
-            .await;
-        h.gateway
-            .handle_open(
-                h.guest_conn,
-                TunnelOpenData {
-                    stream_id: 2,
-                    destination: TunnelDestination::Ipv4 {
-                        address: "127.0.0.1".into(),
-                        port,
-                    },
-                    network: TunnelNetwork::Tcp,
-                    initial_window: 4096,
+                network: TunnelNetwork::Tcp,
+                initial_window: 4096,
+            },
+        );
+        h.gateway.handle_open(
+            h.guest_conn,
+            TunnelOpenData {
+                stream_id: 2,
+                destination: TunnelDestination::Ipv4 {
+                    address: "127.0.0.1".into(),
+                    port,
                 },
-            )
-            .await;
+                network: TunnelNetwork::Tcp,
+                initial_window: 4096,
+            },
+        );
         tokio::time::sleep(TokioDuration::from_millis(50)).await;
         assert_eq!(h.gateway.open_stream_count(), 2);
 
@@ -1656,20 +1676,18 @@ mod tests {
 
         // Open a guest-owned stream.
         let stream_id: u32 = 77;
-        h.gateway
-            .handle_open(
-                h.guest_conn,
-                TunnelOpenData {
-                    stream_id,
-                    destination: TunnelDestination::Ipv4 {
-                        address: "127.0.0.1".into(),
-                        port,
-                    },
-                    network: TunnelNetwork::Tcp,
-                    initial_window: 1_000_000,
+        h.gateway.handle_open(
+            h.guest_conn,
+            TunnelOpenData {
+                stream_id,
+                destination: TunnelDestination::Ipv4 {
+                    address: "127.0.0.1".into(),
+                    port,
                 },
-            )
-            .await;
+                network: TunnelNetwork::Tcp,
+                initial_window: 1_000_000,
+            },
+        );
         tokio::time::sleep(TokioDuration::from_millis(50)).await;
         assert_eq!(h.gateway.open_stream_count(), 1);
 
@@ -1746,6 +1764,191 @@ mod tests {
         );
     }
 
+    /// A stream to a server on this machine, and the server's end of it.
+    async fn open_to_local_server(h: &GwHarness, window: u32) -> tokio::net::TcpStream {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        h.gateway.handle_open(
+            h.guest_conn,
+            TunnelOpenData {
+                stream_id: 7,
+                destination: TunnelDestination::Ipv4 {
+                    address: "127.0.0.1".into(),
+                    port,
+                },
+                network: TunnelNetwork::Tcp,
+                initial_window: window,
+            },
+        );
+        listener.accept().await.unwrap().0
+    }
+
+    fn close(h: &GwHarness, reason: CloseReason) {
+        let data = TunnelCloseData {
+            stream_id: 7,
+            reason,
+        };
+        h.gateway.handle_close(h.guest_conn, &data);
+    }
+
+    fn numbered(length: usize) -> Vec<u8> {
+        (0..=250_u8)
+            .flat_map(|byte| [byte; 7])
+            .cycle()
+            .take(length)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_destination_that_reads_slowly_gets_the_whole_upload() {
+        // What a relay uses unless told otherwise.
+        let mut h = build_gw(|c| {
+            c.initial_receive_window = 262_144;
+            c.window_update_threshold = 65_536;
+        });
+        let mut server = open_to_local_server(&h, 1024).await;
+        let sent = numbered(2 * 1024 * 1024);
+        let expected = sent.clone();
+        let reader = tokio::spawn(async move {
+            let mut received = Vec::new();
+            let mut buffer = vec![0; 20_000];
+            while received.len() < expected.len() {
+                tokio::time::sleep(TokioDuration::from_millis(2)).await;
+                let n = server.read(&mut buffer).await.unwrap();
+                assert_ne!(n, 0, "ended after {} bytes", received.len());
+                received.extend_from_slice(&buffer[..n]);
+            }
+            assert!(received == expected, "the upload arrived damaged");
+        });
+
+        // Like the app: small pieces, as many as the credit allows.
+        let mut credit = 0;
+        for (sequence, piece) in (0..).zip(sent.chunks(4096)) {
+            while credit < piece.len() {
+                let Some(OutboundMessage::Text(text)) = h.guest_rx.recv().await else {
+                    panic!("only credit comes back");
+                };
+                match serde_json::from_str(&text).unwrap() {
+                    ServerFrame::TunnelWindowUpdate(d) => credit += d.additional_credit as usize,
+                    other => panic!("unexpected: {other:?}"),
+                }
+            }
+            credit -= piece.len();
+            h.gateway
+                .handle_binary(h.guest_conn, &encode_tunnel_data(7, sequence, piece));
+        }
+        tokio::time::timeout(TokioDuration::from_secs(20), reader)
+            .await
+            .expect("the upload never completes")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_member_that_reads_slowly_gets_the_whole_download() {
+        let mut h = build_gw(|c| c.max_payload_bytes = 512);
+        let server = open_to_local_server(&h, 10_000_000).await;
+        let sent = numbered(400_000);
+        let expected = sent.clone();
+        tokio::spawn(async move {
+            let mut server = server;
+            server.write_all(&sent).await.unwrap();
+        });
+
+        // Long enough for more pieces than the member's queue takes.
+        tokio::time::sleep(TokioDuration::from_millis(200)).await;
+        let mut received = Vec::new();
+        let mut next_sequence = 0;
+        let reason = loop {
+            let message = tokio::time::timeout(TokioDuration::from_secs(10), h.guest_rx.recv())
+                .await
+                .expect("the download never ends")
+                .unwrap();
+            match message {
+                OutboundMessage::Binary(b) => {
+                    assert_eq!(b[5..9], u32::to_be_bytes(next_sequence));
+                    next_sequence += 1;
+                    received.extend_from_slice(&b[TUNNEL_DATA_HEADER_LEN..]);
+                }
+                OutboundMessage::Text(text) => {
+                    if let ServerFrame::TunnelClose(d) = serde_json::from_str(&text).unwrap() {
+                        break d.reason;
+                    }
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+        };
+        assert_eq!(received.len(), expected.len());
+        assert!(received == expected, "the download arrived damaged");
+        assert_eq!(reason, CloseReason::PeerClosed);
+        assert!(h.gateway.streams.is_empty());
+        assert_eq!(h.gateway.open_streams.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn what_a_member_sent_before_closing_still_arrives() {
+        let h = build_gw(|_| {});
+        let mut server = open_to_local_server(&h, 1024).await;
+        let sent = numbered(300_000);
+        for (sequence, piece) in (0..).zip(sent.chunks(30_000)) {
+            h.gateway
+                .handle_binary(h.guest_conn, &encode_tunnel_data(7, sequence, piece));
+        }
+        close(&h, CloseReason::PeerClosed);
+
+        let mut received = Vec::new();
+        server.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received.len(), sent.len());
+        assert!(received == sent, "the upload arrived damaged");
+    }
+
+    #[tokio::test]
+    async fn a_stream_whose_destination_takes_nothing_can_be_ended() {
+        let mut h = build_gw(|c| c.initial_receive_window = 16 * 1024 * 1024);
+        let _server = open_to_local_server(&h, 1024).await;
+        // More than the system's own buffers take: the write waits.
+        for sequence in 0..400 {
+            h.gateway.handle_binary(
+                h.guest_conn,
+                &encode_tunnel_data(7, sequence, &vec![0; 32_768]),
+            );
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(TokioDuration::from_millis(100)).await;
+        close(&h, CloseReason::Aborted);
+        assert!(h.gateway.streams.is_empty());
+
+        let deadline = TokioInstant::now() + TokioDuration::from_secs(5);
+        loop {
+            let message = tokio::time::timeout_at(deadline, h.guest_rx.recv())
+                .await
+                .expect("the stream still runs");
+            if let Some(OutboundMessage::Text(text)) = message
+                && let ServerFrame::TunnelClose(d) = serde_json::from_str(&text).unwrap()
+            {
+                assert_eq!(d.reason, CloseReason::Aborted);
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_that_sends_more_than_its_credit_loses_the_stream() {
+        let mut h = build_gw(|_| {});
+        let _server = open_to_local_server(&h, 1024).await;
+        for sequence in 0..400 {
+            h.gateway.handle_binary(
+                h.guest_conn,
+                &encode_tunnel_data(7, sequence, &vec![0; 32_768]),
+            );
+        }
+        assert!(h.gateway.streams.is_empty());
+        let frames = drain(&mut h.guest_rx);
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            ServerFrame::TunnelError(d) if d.code == TunnelErrorCode::ProtocolError
+        )));
+    }
+
     #[tokio::test]
     async fn window_update_ratchet_throttles_destination_reads() {
         // Spawn an echo that will respond with 200 KiB. Initial member
@@ -1782,20 +1985,18 @@ mod tests {
         });
 
         let initial_window: u32 = 8 * 1024; // 8 KiB
-        h.gateway
-            .handle_open(
-                h.guest_conn,
-                TunnelOpenData {
-                    stream_id: 1,
-                    destination: TunnelDestination::Ipv4 {
-                        address: "127.0.0.1".into(),
-                        port,
-                    },
-                    network: TunnelNetwork::Tcp,
-                    initial_window,
+        h.gateway.handle_open(
+            h.guest_conn,
+            TunnelOpenData {
+                stream_id: 1,
+                destination: TunnelDestination::Ipv4 {
+                    address: "127.0.0.1".into(),
+                    port,
                 },
-            )
-            .await;
+                network: TunnelNetwork::Tcp,
+                initial_window,
+            },
+        );
 
         // Drain frames for ~250ms; we expect the gateway to send no more
         // than `initial_window` bytes before stopping.
@@ -1891,7 +2092,7 @@ mod tests {
             network: TunnelNetwork::Tcp,
             initial_window: 4096,
         };
-        h.gateway.handle_open(h.host_conn, data).await;
+        h.gateway.handle_open(h.host_conn, data);
         // Give the spawned connect task a moment to fail.
         tokio::time::sleep(TokioDuration::from_millis(100)).await;
         let frames = drain(&mut h.host_rx);

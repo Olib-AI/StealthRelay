@@ -23,7 +23,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::TransportConfig;
 use crate::connection::{ConnectionActor, ConnectionActorParams, ConnectionEvent, OutboundMessage};
-use crate::connection_registry::{ConnectionHandle, ConnectionRegistry};
+use crate::connection_registry::{BULK_QUEUE_CAPACITY, ConnectionHandle, ConnectionRegistry};
 use crate::error::TransportError;
 use crate::remote_addr::RemoteAddr;
 use crate::types::ConnectionId;
@@ -400,11 +400,13 @@ async fn run_actor<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 ) {
     let (outbound_tx, outbound_rx) =
         mpsc::channel::<OutboundMessage>(config.slow_consumer_threshold);
+    let (bulk_tx, bulk_rx) = mpsc::channel(BULK_QUEUE_CAPACITY);
     let queued_bytes = Arc::default();
     let handle = ConnectionHandle {
         connection_id,
         remote_addr,
         outbound_tx,
+        bulk_tx,
         queued_bytes: Arc::clone(&queued_bytes),
         connected_at: tokio::time::Instant::now(),
     };
@@ -428,6 +430,7 @@ async fn run_actor<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         connection_id,
         remote_addr,
         outbound_rx,
+        bulk_rx,
         queued_bytes,
         event_tx,
         max_message_size: config.max_message_size,

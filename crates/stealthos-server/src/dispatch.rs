@@ -5,8 +5,8 @@
 //! and the person the host just let in is told their link is no longer valid. So one connection's
 //! frames run one at a time, while different connections still run side by side.
 //!
-//! Tunnel control frames stay concurrent: opening a stream can wait on a remote host for many
-//! seconds, and a pool's messages must not wait behind that.
+//! Tunnel frames have an order of their own. A stream's first bytes come right behind the frame that
+//! opens it, and must find it open. Neither they nor a pool's messages wait for the other.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -20,13 +20,34 @@ use tokio::sync::mpsc;
 pub struct Frame {
     pub connection_id: ConnectionId,
     pub remote_addr: RemoteAddr,
-    pub message: String,
+    pub message: Message,
+}
+
+pub enum Message {
+    Text(String),
+    /// Always the tunnel's.
+    Binary(bytes::Bytes),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Lane {
+    Pool,
+    Tunnel,
+}
+
+impl Message {
+    fn lane(&self) -> Lane {
+        match self {
+            Self::Text(text) if !text.contains("tunnel_") => Lane::Pool,
+            _ => Lane::Tunnel,
+        }
+    }
 }
 
 /// Runs `handle` for each frame, in arrival order per connection.
 pub struct ConnectionDispatcher<H> {
     handle: Arc<H>,
-    queues: HashMap<ConnectionId, mpsc::UnboundedSender<Frame>>,
+    queues: HashMap<(ConnectionId, Lane), mpsc::UnboundedSender<Frame>>,
 }
 
 impl<H, Fut> ConnectionDispatcher<H>
@@ -43,13 +64,8 @@ where
 
     /// Queues a frame behind the ones its connection already sent.
     pub fn dispatch(&mut self, frame: Frame) {
-        if frame.message.contains("tunnel_") {
-            let handle = Arc::clone(&self.handle);
-            tokio::spawn(async move { handle(frame).await });
-            return;
-        }
-        let connection_id = frame.connection_id;
-        let queue = self.queues.entry(connection_id).or_insert_with(|| {
+        let key = (frame.connection_id, frame.message.lane());
+        let queue = self.queues.entry(key).or_insert_with(|| {
             let (sender, mut receiver) = mpsc::unbounded_channel::<Frame>();
             let handle = Arc::clone(&self.handle);
             tokio::spawn(async move {
@@ -65,7 +81,8 @@ where
 
     /// The connection is gone. What it already sent still runs, then its worker ends.
     pub fn forget(&mut self, connection_id: ConnectionId) {
-        self.queues.remove(&connection_id);
+        self.queues.remove(&(connection_id, Lane::Pool));
+        self.queues.remove(&(connection_id, Lane::Tunnel));
     }
 
     #[cfg(test)]
@@ -84,7 +101,7 @@ mod tests {
         Frame {
             connection_id: ConnectionId(connection),
             remote_addr: RemoteAddr::from(std::net::SocketAddr::from(([127, 0, 0, 1], 1))),
-            message: message.to_owned(),
+            message: Message::Text(message.to_owned()),
         }
     }
 
@@ -98,10 +115,14 @@ mod tests {
         ConnectionDispatcher::new(move |frame: Frame| {
             let log = Arc::clone(&log);
             Box::pin(async move {
-                if frame.message.contains("slow") {
+                let text = match frame.message {
+                    Message::Text(text) => text,
+                    Message::Binary(data) => format!("{} bytes", data.len()),
+                };
+                if text.contains("slow") {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                log.lock().unwrap().push(frame.message);
+                log.lock().unwrap().push(text);
             }) as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
         })
     }
@@ -137,6 +158,25 @@ mod tests {
         dispatcher.dispatch(frame(1, "forward"));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(*log.lock().unwrap(), vec!["forward", "slow tunnel_open"]);
+    }
+
+    #[tokio::test]
+    async fn a_streams_first_bytes_do_not_overtake_its_open() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = recording_dispatcher(&log);
+        dispatcher.dispatch(frame(1, "slow tunnel_open"));
+        dispatcher.dispatch(Frame {
+            message: Message::Binary(vec![0; 9].into()),
+            ..frame(1, "")
+        });
+        dispatcher.dispatch(frame(1, "tunnel_close"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["slow tunnel_open", "9 bytes", "tunnel_close"]
+        );
+        dispatcher.forget(ConnectionId(1));
+        assert_eq!(dispatcher.queue_count(), 0);
     }
 
     #[tokio::test]

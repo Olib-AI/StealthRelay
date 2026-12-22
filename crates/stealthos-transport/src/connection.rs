@@ -126,6 +126,8 @@ pub struct ConnectionActorParams {
     pub remote_addr: RemoteAddr,
     /// Receiver for outbound messages from the server layer.
     pub outbound_rx: mpsc::Receiver<OutboundMessage>,
+    /// Receiver for long transfers, sent when nothing else waits.
+    pub bulk_rx: mpsc::Receiver<OutboundMessage>,
     /// Bytes in the outbound channel, shared with the
     /// [`ConnectionHandle`](crate::connection_registry::ConnectionHandle).
     pub queued_bytes: Arc<AtomicUsize>,
@@ -153,6 +155,7 @@ pub struct ConnectionActor {
     connection_id: ConnectionId,
     remote_addr: RemoteAddr,
     outbound_rx: mpsc::Receiver<OutboundMessage>,
+    bulk_rx: mpsc::Receiver<OutboundMessage>,
     queued_bytes: Arc<AtomicUsize>,
     event_tx: mpsc::Sender<ConnectionEvent>,
     max_message_size: usize,
@@ -175,6 +178,7 @@ impl ConnectionActor {
             connection_id: params.connection_id,
             remote_addr: params.remote_addr,
             outbound_rx: params.outbound_rx,
+            bulk_rx: params.bulk_rx,
             queued_bytes: params.queued_bytes,
             event_tx: params.event_tx,
             max_message_size: params.max_message_size,
@@ -347,21 +351,8 @@ impl ConnectionActor {
                 msg = self.outbound_rx.recv() => {
                     if let Some(outbound) = msg {
                         self.queued_bytes.fetch_sub(outbound.len(), Ordering::AcqRel);
-                        let ws_msg = match outbound {
-                            OutboundMessage::Text(t) => WsMessage::text(t),
-                            OutboundMessage::SharedText(t) => WsMessage::text(t.as_ref()),
-                            OutboundMessage::Binary(b) => WsMessage::binary(b),
-                            OutboundMessage::Close(code, reason) => {
-                                let _ = send_close(
-                                    &mut ws_sink,
-                                    CloseCode::from(code),
-                                    &reason,
-                                ).await;
-                                return format!("server close: {reason}");
-                            }
-                        };
-                        if ws_sink.send(ws_msg).await.is_err() {
-                            return "failed to send outbound frame".to_owned();
+                        if let Err(reason) = send_outbound(&mut ws_sink, outbound).await {
+                            return reason;
                         }
                     } else {
                         // The server dropped our outbound sender — shut down.
@@ -413,6 +404,13 @@ impl ConnectionActor {
                     ).await;
                     return "idle timeout".to_owned();
                 }
+
+                // ---- Long transfers, when nothing else waits ----
+                Some(piece) = self.bulk_rx.recv() => {
+                    if let Err(reason) = send_outbound(&mut ws_sink, piece).await {
+                        return reason;
+                    }
+                }
             }
         }
     }
@@ -440,6 +438,28 @@ impl ConnectionActor {
             .await
             .map_err(|_| ())
     }
+}
+
+/// Send a queued message. An error is the reason why the connection ends.
+async fn send_outbound<S>(
+    sink: &mut SplitSink<WebSocketStream<S>, WsMessage>,
+    message: OutboundMessage,
+) -> Result<(), String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let message = match message {
+        OutboundMessage::Text(t) => WsMessage::text(t),
+        OutboundMessage::SharedText(t) => WsMessage::text(t.as_ref()),
+        OutboundMessage::Binary(b) => WsMessage::binary(b),
+        OutboundMessage::Close(code, reason) => {
+            let _ = send_close(sink, CloseCode::from(code), &reason).await;
+            return Err(format!("server close: {reason}"));
+        }
+    };
+    sink.send(message)
+        .await
+        .map_err(|_| "failed to send outbound frame".to_owned())
 }
 
 /// Send a WebSocket close frame. Best-effort — errors are ignored.
@@ -483,10 +503,12 @@ mod budget_tests {
     ) -> (WebSocketStream<DuplexStream>, ConnectionHandle) {
         let (client, server) = tokio::io::duplex(4096);
         let (outbound_tx, outbound_rx) = mpsc::channel(16);
+        let (bulk_tx, bulk_rx) = mpsc::channel(4);
         let handle = ConnectionHandle {
             connection_id: ConnectionId(id),
             remote_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into(),
             outbound_tx,
+            bulk_tx,
             queued_bytes: Arc::default(),
             connected_at: Instant::now(),
         };
@@ -494,6 +516,7 @@ mod budget_tests {
             connection_id: handle.connection_id,
             remote_addr: handle.remote_addr,
             outbound_rx,
+            bulk_rx,
             queued_bytes: Arc::clone(&handle.queued_bytes),
             event_tx: event_tx.clone(),
             max_message_size: 1024,
@@ -604,5 +627,43 @@ mod budget_tests {
             }
         }
         assert!(frames > 50 * 8 * 100, "only {frames} frames");
+    }
+
+    #[tokio::test]
+    async fn a_long_transfer_waits_for_room_and_lets_messages_go_first() {
+        let (event_tx, _events) = mpsc::channel(16);
+        let (mut client, handle) = connect(1, &event_tx).await;
+        let registry = Arc::new(crate::ConnectionRegistry::new(4));
+        let id = handle.connection_id;
+        registry.register(handle).unwrap();
+
+        let sender = tokio::spawn({
+            let registry = Arc::clone(&registry);
+            async move {
+                for number in 0..100_u8 {
+                    let piece = OutboundMessage::Binary(vec![number; 2048]);
+                    registry.send_bulk(id, piece).await.unwrap();
+                }
+            }
+        });
+        time::sleep(Duration::from_millis(50)).await;
+        assert!(!sender.is_finished(), "nobody has read anything yet");
+        for _ in 0..10 {
+            let chat = OutboundMessage::Text("chat".to_owned());
+            registry.send_to(id, chat).unwrap();
+        }
+
+        let mut pieces = Vec::new();
+        let mut pieces_before_last_chat = 0;
+        while pieces.len() < 100 {
+            match client.next().await.unwrap().unwrap() {
+                WsMessage::Binary(piece) => pieces.push(piece[0]),
+                WsMessage::Text(_) => pieces_before_last_chat = pieces.len(),
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+        assert!(pieces.into_iter().eq(0..100));
+        assert!(pieces_before_last_chat < 5, "{pieces_before_last_chat}");
+        sender.await.unwrap();
     }
 }

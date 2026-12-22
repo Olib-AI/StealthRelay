@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react';
-import { MessageSquare, User } from 'lucide-react';
 import { useChatStore } from '../stores/chat.ts';
 import type { ChatMessage } from '../stores/chat.ts';
 import { usePoolStore } from '../stores/pool.ts';
 import { useConnectionStore } from '../stores/connection.ts';
-import PeerAvatar from './PeerAvatar.tsx';
+import { previewText } from '../view-model/transcript.ts';
+import Avatar from './Avatar.tsx';
 import { sendNotification } from '../hooks/useNotifications.ts';
 import { shownName } from '../protocol/peer-names.ts';
 
@@ -23,6 +23,8 @@ interface ChatNotificationProps {
 function ChatNotification({ currentView, onNavigateToChat }: ChatNotificationProps) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const peers = usePoolStore((s) => s.peers);
+  const chatTab = useChatStore((s) => s.currentView);
+  const openPeerId = useChatStore((s) => s.selectedPrivatePeerId);
 
   // Subscribe to store changes outside React render cycle
   useEffect(() => {
@@ -85,42 +87,35 @@ function ChatNotification({ currentView, onNavigateToChat }: ChatNotificationPro
     onNavigateToChat?.(toast.isPrivate ? 'private' : 'group', toast.peerId);
   }
 
-  if (toasts.length === 0) return null;
+  // Gone as soon as the chat it speaks of is open.
+  const isOpen = (toast: Toast) => currentView === 'chat' && (toast.isPrivate ? chatTab === 'private' && openPeerId === toast.peerId : chatTab === 'group');
+  const shown = toasts.filter((toast) => !isOpen(toast));
+  if (shown.length === 0) return null;
 
   return (
-    <div className="absolute top-2 left-2 right-2 z-50 flex flex-col gap-1.5 pointer-events-none">
-      {toasts.map((toast) => {
-        const peer = peers.find((p) => p.peerId === toast.message.senderID);
-        const avatarEmoji = toast.message.senderAvatarEmoji ?? peer?.avatarEmoji ?? '😀';
-        const colorIndex = toast.message.senderAvatarColorIndex ?? peer?.avatarColorIndex ?? 0;
-        const senderName = peer ? shownName(peer) : toast.message.senderName;
-        const previewText = toast.message.text
-          ? toast.message.text.slice(0, 50) + (toast.message.text.length > 50 ? '...' : '')
-          : toast.message.contentType === 'image' ? '📷 Photo'
-          : toast.message.contentType === 'voice' ? '🎤 Voice message'
-          : toast.message.contentType === 'poll' ? '📊 Poll'
-          : 'New message';
-
+    <div role="status" className="pointer-events-none absolute top-14 right-3 left-3 z-50 flex flex-col gap-2 md:left-auto md:w-[340px] lg:top-26 lg:right-6">
+      {shown.map((toast) => {
+        const { message } = toast;
+        const peer = peers.find((p) => p.peerId === message.senderID);
         return (
           <button
             key={toast.id}
             type="button"
             onClick={() => handleToastClick(toast)}
-            className="pointer-events-auto w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl animate-slide-up shadow-2xl border border-[#007AFF]/30"
-            style={{ backgroundColor: 'rgba(0, 30, 60, 0.92)', backdropFilter: 'blur(20px)' }}
+            className="animate-appear pointer-events-auto flex w-full items-center gap-3 rounded-md border border-border bg-surface-elevated px-3 py-2.5 text-left shadow-floating hover:border-border-strong"
           >
-            <PeerAvatar emoji={avatarEmoji} colorIndex={colorIndex} size="sm" />
-            <div className="flex-1 min-w-0 text-left">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[13px] font-semibold text-white truncate">{senderName}</span>
-                {toast.isPrivate ? (
-                  <User className="h-3 w-3 text-[#BF5AF2] shrink-0" />
-                ) : (
-                  <MessageSquare className="h-3 w-3 text-[#007AFF] shrink-0" />
-                )}
-              </div>
-              <p className="text-[12px] truncate" style={{ color: 'rgba(235, 235, 245, 0.6)' }}>{previewText}</p>
-            </div>
+            <Avatar
+              emoji={message.senderAvatarEmoji ?? peer?.avatarEmoji ?? '😀'}
+              colorIndex={message.senderAvatarColorIndex ?? peer?.avatarColorIndex ?? 0}
+              size="sm"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline gap-2">
+                <span className="truncate text-small font-semibold">{peer ? shownName(peer) : message.senderName}</span>
+                <span className="ml-auto shrink-0 text-caption text-secondary">{toast.isPrivate ? 'Private' : 'Group Chat'}</span>
+              </span>
+              <span className="block truncate text-small text-secondary">{previewText(message)}</span>
+            </span>
           </button>
         );
       })}

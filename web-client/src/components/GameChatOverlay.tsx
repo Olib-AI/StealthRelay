@@ -7,7 +7,6 @@ import { useConnectionStore } from '../stores/connection.ts';
 import { usePoolStore } from '../stores/pool.ts';
 import { transport } from '../transport/websocket.ts';
 import { appleTimestamp } from '../utils/time.ts';
-import { AVATAR_COLORS } from '../protocol/constants.ts';
 import type { EncryptedChatMessage } from '../protocol/messages.ts';
 
 const QUICK_REACTIONS = ['GG', 'Nice!', '\u{1F602}', '\u{1F389}', '\u{1F44D}', '\u{1F914}'] as const;
@@ -244,12 +243,8 @@ function GameChatOverlay() {
   const panelTop = panelAbove ? pos.y - PANEL_HEIGHT - 12 : pos.y + BUBBLE_SIZE + 12;
 
   function getSenderColor(msg: ChatMessage): string {
-    if (msg.senderID === localPeerId) return '#64D2FF'; // iOS cyan
-    const colorIndex = msg.senderAvatarColorIndex;
-    if (colorIndex !== undefined) {
-      return AVATAR_COLORS[colorIndex] ?? '#FF9F0A'; // orange fallback
-    }
-    return '#FF9F0A'; // orange for remote
+    if (msg.senderID === localPeerId) return 'var(--accent-text)';
+    return 'var(--text-secondary)';
   }
 
   const unreadDisplay = unreadCount > 99 ? '99+' : String(unreadCount);
@@ -261,13 +256,12 @@ function GameChatOverlay() {
         <button
           type="button"
           onClick={handleToastClick}
-          className="fixed z-[41] right-4 top-4 max-w-[240px] rounded-full px-3 py-2 flex items-center gap-2 shadow-lg shadow-black/30 animate-fade-in cursor-pointer transition-colors"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.85)', backdropFilter: 'blur(20px)' }}
+          className="fixed z-[41] right-4 top-4 max-w-[240px] rounded-md border border-border bg-surface-elevated px-3 py-2 flex items-center gap-2 text-left shadow-floating animate-appear"
         >
-          <span className="text-sm shrink-0">{toast.senderEmoji}</span>
+          <span className="text-body shrink-0">{toast.senderEmoji}</span>
           <div className="min-w-0">
-            <span className="text-xs font-medium text-orange-400">{toast.senderName}</span>
-            <p className="text-xs text-slate-300 truncate">{toast.text}</p>
+            <span className="text-caption font-semibold text-secondary">{toast.senderName}</span>
+            <p className="text-caption truncate">{toast.text}</p>
           </div>
         </button>
       )}
@@ -275,10 +269,8 @@ function GameChatOverlay() {
       {/* Chat panel */}
       {isOpen && (
         <div
-          className="fixed z-[41] rounded-2xl shadow-xl shadow-black/40 flex flex-col overflow-hidden"
+          className="fixed z-[41] rounded-lg border border-border bg-surface-elevated shadow-floating flex flex-col overflow-hidden"
           style={{
-            backgroundColor: 'rgba(0, 0, 0, 0.85)',
-            backdropFilter: 'blur(20px)',
             width: PANEL_WIDTH,
             height: PANEL_HEIGHT,
             left: panelLeft,
@@ -286,13 +278,14 @@ function GameChatOverlay() {
           }}
         >
           {/* Header */}
-          <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10 shrink-0">
-            <MessageSquare className="h-4 w-4 text-[#64D2FF]" />
-            <span className="text-[13px] font-semibold text-white flex-1">Game Chat</span>
+          <div className="flex items-center gap-2 px-3 py-2 border-b border-separator shrink-0">
+            <MessageSquare className="h-4 w-4 text-accent" />
+            <span className="text-small font-semibold flex-1">Game Chat</span>
             <button
               type="button"
+              aria-label="Close"
               onClick={() => setIsOpen(false)}
-              className="transition-colors p-0.5" style={{ color: 'rgba(235, 235, 245, 0.6)' }}
+              className="p-0.5 text-secondary"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -301,7 +294,7 @@ function GameChatOverlay() {
           {/* Message list */}
           <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5 min-h-0">
             {visibleMessages.length === 0 && (
-              <p className="text-[12px] text-center mt-8" style={{ color: 'rgba(235, 235, 245, 0.3)' }}>No messages yet</p>
+              <p className="text-caption text-center mt-8 text-secondary">No messages yet</p>
             )}
             {visibleMessages.map((msg) => {
               const isLocal = msg.senderID === localPeerId;
@@ -312,15 +305,15 @@ function GameChatOverlay() {
 
               return (
                 <div key={msg.id} className="flex items-start gap-1.5">
-                  <span className="text-sm shrink-0 mt-0.5">{emoji}</span>
+                  <span className="text-body shrink-0 mt-0.5">{emoji}</span>
                   <div className="min-w-0">
                     <span
-                      className="text-[10px] font-semibold"
+                      className="text-caption font-semibold"
                       style={{ color: getSenderColor(msg) }}
                     >
                       {name}
                     </span>
-                    <p className="text-xs text-slate-200 break-words leading-relaxed">{displayText}</p>
+                    <p className="text-small break-words">{displayText}</p>
                   </div>
                 </div>
               );
@@ -329,13 +322,13 @@ function GameChatOverlay() {
           </div>
 
           {/* Quick reactions */}
-          <div className="flex gap-1.5 px-3 py-1.5 border-t border-white/10 overflow-x-auto shrink-0 no-scrollbar">
+          <div className="flex gap-1.5 px-3 py-1.5 border-t border-separator overflow-x-auto shrink-0 no-scrollbar">
             {QUICK_REACTIONS.map((reaction) => (
               <button
                 key={reaction}
                 type="button"
                 onClick={() => handleQuickReaction(reaction)}
-                className="shrink-0 px-2 py-0.5 bg-white/10 hover:bg-white/20 rounded-full text-[12px] text-white transition-colors"
+                className="shrink-0 px-2 py-0.5 bg-surface-secondary rounded-full text-caption"
               >
                 {reaction}
               </button>
@@ -343,7 +336,7 @@ function GameChatOverlay() {
           </div>
 
           {/* Input bar */}
-          <div className="flex items-center gap-1.5 px-3 py-2 border-t border-white/10 shrink-0">
+          <div className="flex items-center gap-1.5 px-3 py-2 border-t border-separator shrink-0">
             <input
               ref={inputRef}
               type="text"
@@ -351,14 +344,14 @@ function GameChatOverlay() {
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Message..."
-              className="flex-1 bg-white/10 rounded-[20px] px-2.5 py-1.5 text-[13px] text-white placeholder-[rgba(235,235,245,0.3)] outline-none focus:ring-1 focus:ring-[#64D2FF]/50"
+              className="flex-1 min-w-0 rounded-md border border-border-strong bg-surface-secondary px-2.5 py-1.5 text-small outline-none focus:border-accent"
             />
             <button
               type="button"
+              aria-label="Send"
               onClick={handleSendClick}
               disabled={!inputText.trim()}
-              className="p-1.5 rounded-lg transition-colors disabled:opacity-30"
-              style={{ color: inputText.trim() ? '#007AFF' : 'rgba(235, 235, 245, 0.3)' }}
+              className="p-1.5 rounded-sm text-accent disabled:text-tertiary"
             >
               <Send className="h-4 w-4" />
             </button>
@@ -376,17 +369,16 @@ function GameChatOverlay() {
         onPointerUp={handlePointerUp}
       >
         <div
-          className={`h-11 w-11 rounded-full flex items-center justify-center shadow-lg shadow-black/30 cursor-grab transition-transform ${
+          className={`h-11 w-11 rounded-full border border-border bg-surface-elevated flex items-center justify-center shadow-floating cursor-grab transition-transform ${
             isDragging ? 'scale-110 cursor-grabbing' : 'hover:scale-105'
           }`}
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.7)', backdropFilter: 'blur(12px)' }}
         >
-          <MessageSquare className="h-[18px] w-[18px] text-white" />
+          <MessageSquare className="h-[18px] w-[18px] text-accent" />
         </div>
 
         {/* Unread badge */}
         {unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 h-5 min-w-5 px-1 rounded-full bg-[#FF453A] text-white text-[10px] font-bold flex items-center justify-center">
+          <span className="absolute -top-1 -right-1 h-5 min-w-5 px-1 rounded-full bg-accent text-on-accent text-caption font-semibold flex items-center justify-center">
             {unreadDisplay}
           </span>
         )}

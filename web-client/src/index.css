@@ -1,193 +1,533 @@
 @import "tailwindcss";
 
-@theme {
-  --color-slate-950: #000000;
-  --color-slate-900: #1C1C1E;
-  --color-slate-800: #2C2C2E;
-  --color-slate-700: #38383A;
-  --color-slate-600: #48484A;
-  --color-slate-500: rgba(235, 235, 245, 0.3);
-  --color-slate-400: rgba(235, 235, 245, 0.6);
-  --color-slate-300: rgba(235, 235, 245, 0.8);
-  --color-slate-200: #EBEBF5;
-  --color-slate-100: #F2F2F7;
-  --color-glass: #1C1C1E;
-  --color-glass-border: transparent;
-  --color-ios-page: #000000;
-  --color-ios-surface: #1C1C1E;
-  --color-ios-tertiary: #2C2C2E;
-  --color-ios-separator: #38383A;
-  --color-ios-blue: #007AFF;
-  --color-ios-green: #30D158;
-  --color-ios-orange: #FF9F0A;
-  --color-ios-red: #FF453A;
-  --color-ios-purple: #BF5AF2;
-  --color-ios-cyan: #64D2FF;
-}
-
-/* Light mode (default) */
+/*
+ * The look of StealthOS: its default theme ("Stealth", ThemeKit) as CSS variables, under the app's own
+ * token names. Components use the tokens and name no color. tests/theme.test.ts holds the contrast.
+ *
+ * Where this differs from the app: small text here has to reach WCAG AA, so `text-tertiary` is stronger
+ * and the `*-text` tokens are the status colors for words. White on teal in the light theme does not
+ * reach it: it is the app's look, and the one exception.
+ */
 :root {
-  --bg-page: #F2F2F7;
-  --bg-surface: #F2F2F7;
-  --bg-secondary: #FFFFFF;
-  --bg-tertiary: #E5E5EA;
-  --bg-input: #E5E5EA;
-  --separator: #E5E5EA;
-  --text-primary: #000000;
-  --text-secondary: rgba(60, 60, 67, 0.6);
-  --text-tertiary: rgba(60, 60, 67, 0.3);
-  --bubble-incoming: #E5E5EA;
-  --bubble-outgoing: #007AFF;
-  --bubble-incoming-text: #000000;
-  --bubble-outgoing-text: #FFFFFF;
-  --system-msg-bg: #E5E5EA;
-  --scrollbar-thumb: #C7C7CC;
+  color-scheme: light;
+
+  --background: #EEF1F4;
+  --background-secondary: #E4E8EC;
+  --surface: #FFFFFF;
+  --surface-secondary: #F1F4F7;
+  --surface-elevated: #FFFFFF;
+
+  --text-primary: #10151A;
+  --text-secondary: #48525B;
+  --text-tertiary: #59636C;
+  --text-on-accent: #FFFFFF;
+  --text-on-danger: #FFFFFF;
+
+  --accent: #4DB6AC;
+  --accent-text: #19645C;
+  --success: #3E8B70;
+  --success-text: #256450;
+  --warning: #B57A18;
+  --warning-text: #774D08;
+  --danger: #C63A31;
+  --danger-text: #AA2C25;
+  --info: #2E7FA6;
+  --privacy-accent: #2C9084;
+
+  --border: #D4DAE0;
+  --border-strong: #7D8790;
+  --field-border: #AEB8C1;
+  --separator: #D9DFE4;
+
+  /* The desktop: what lies around the windows, the windows themselves and what they are held by. */
+  --window-border: #CFD6DD;
+  --title-bar-background: #F1F4F7;
+  --title-bar-background-unfocused: #E9EDF1;
+  --title-bar-text: #1E242A;
+  --control-close: #C63A31;
+  --control-minimize: #A06A10;
+  --control-maximize: #2C9084;
+  --menu-bar-background: #FFFFFF;
+  --menu-bar-text: #333B43;
+  --menu-bar-capsule: rgb(16 21 26 / 0.08);
+  --dock-background: #FFFFFF;
+  --dock-border: #D4DAE0;
+  --shadow: rgb(16 21 26 / 0.16);
+  --window-shadow: rgb(0 0 0 / 0.34);
+  --scrim: rgb(16 21 26 / 0.36);
+
+  /* The three round buttons of a wide window: the same in both themes, as in the app. */
+  --light-close: #FF5F57;
+  --light-minimize: #FEBC2E;
+  --light-zoom: #28C840;
+  --light-symbol: rgb(0 0 0 / 0.6);
+  --light-ring: rgb(0 0 0 / 0.12);
+
+  /* The apps' own colors. */
+  --app-pool: #4D99E6;
+  --app-chat: #00CCCC;
+  --app-settings: #8C8C91;
+  --app-games: #E08A3A;
+  --app-symbol: #FFFFFF;
+  --app-tile-border: rgb(255 255 255 / 0.12);
+
+  /* Pictures and calls sit on black in both themes. */
+  --media-background: #0A0C0F;
+  --media-text: #E8ECF0;
+  --media-control: rgb(232 236 240 / 0.16);
+  --media-scrim: rgb(0 0 0 / 0.55);
+  --camera-frame: rgb(255 255 255 / 0.7);
+
+  /* What people pick for themselves: the app's order, in the app's hues. */
+  --avatar-0: #3F86E0;
+  --avatar-1: #3FA866;
+  --avatar-2: #E08A3A;
+  --avatar-3: #2F9C9A;
+  --avatar-4: #D85C86;
+  --avatar-5: #46A6D2;
+  --avatar-6: #D2AC3B;
+  --avatar-7: #D65A4E;
+  --avatar-check: #0A0C0F;
+
+  /* Boards keep their own colors, whatever the theme. */
+  --game-board: #22506B;
+  --game-board-hover: rgb(232 236 240 / 0.12);
+  --game-hole: #0A0C0F;
+  --game-one: #DE5A50;
+  --game-two: #D9B23A;
+  --orb-0: #DE5A50;
+  --orb-1: #3F86E0;
+  --orb-2: #3FA866;
+  --orb-3: #E08A3A;
+  --orb-4: #2F9C9A;
+  --orb-5: #46A6D2;
+  --orb-none: #9BA4AD;
+  --orb-highlight: rgb(255 255 255 / 0.3);
+  --chess-light: #EDD9B8;
+  --chess-dark: #B3875C;
+  --chess-frame: #5C3A1E;
+  --chess-last-light: #F5F682;
+  --chess-last-dark: #B9CA43;
+  --chess-move: rgb(115 165 64 / 0.5);
+  --chess-check: rgb(239 68 68 / 0.5);
+  --ludo-red: #DC2626;
+  --ludo-red-pale: #FEE2E2;
+  --ludo-green: #16A34A;
+  --ludo-green-pale: #DCFCE7;
+  --ludo-yellow: #EAB308;
+  --ludo-yellow-pale: #FEF9C3;
+  --ludo-blue: #2563EB;
+  --ludo-blue-pale: #DBEAFE;
+  --ludo-path: #F3F4F6;
+  --ludo-line: #888888;
+  --ludo-ink: #10151A;
+  --ludo-token-edge: #FFFFFF;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg-page: #000000;
-    --bg-surface: #1C1C1E;
-    --bg-secondary: #1C1C1E;
-    --bg-tertiary: #2C2C2E;
-    --bg-input: #2C2C2E;
-    --separator: #38383A;
-    --text-primary: #FFFFFF;
-    --text-secondary: rgba(235, 235, 245, 0.6);
-    --text-tertiary: rgba(235, 235, 245, 0.3);
-    --bubble-incoming: #2C2C2E;
-    --bubble-outgoing: #007AFF;
-    --bubble-incoming-text: #FFFFFF;
-    --bubble-outgoing-text: #FFFFFF;
-    --system-msg-bg: #2C2C2E;
-    --scrollbar-thumb: #38383A;
+    color-scheme: dark;
+
+    --background: #0A0C0F;
+    --background-secondary: #101317;
+    --surface: #161A1F;
+    --surface-secondary: #1D2228;
+    --surface-elevated: #242A31;
+
+    --text-primary: #E8ECF0;
+    --text-secondary: #9BA4AD;
+    --text-tertiary: #8A939C;
+    --text-on-accent: #04211E;
+    --text-on-danger: #1C0503;
+
+    --accent: #4DB6AC;
+    --accent-text: #4DB6AC;
+    --success: #4BA183;
+    --success-text: #56B092;
+    --warning: #D9A441;
+    --warning-text: #D9A441;
+    --danger: #E05548;
+    --danger-text: #EC7468;
+    --info: #4A9DC8;
+    --privacy-accent: #35BFB2;
+
+    --border: #2A3138;
+    --border-strong: #68727C;
+    --field-border: #414B55;
+    --separator: #1E242A;
+
+    --window-border: #2A3138;
+    --title-bar-background: #1A1F25;
+    --title-bar-background-unfocused: #13171C;
+    --title-bar-text: #D2D8DE;
+    --control-close: #D06058;
+    --control-minimize: #C9A24E;
+    --control-maximize: #4FA69F;
+    --menu-bar-background: #0A0C0F;
+    --menu-bar-text: #AEB6BE;
+    --menu-bar-capsule: rgb(174 182 190 / 0.14);
+    --dock-background: #14181D;
+    --dock-border: #2A3138;
+    --shadow: rgb(0 0 0 / 0.5);
+    --window-shadow: rgb(0 0 0 / 0.6);
+    --scrim: rgb(0 0 0 / 0.6);
   }
 }
 
-/* Manual dark mode override */
 :root[data-theme="dark"] {
-  --bg-page: #000000;
-  --bg-surface: #1C1C1E;
-  --bg-secondary: #1C1C1E;
-  --bg-tertiary: #2C2C2E;
-  --bg-input: #2C2C2E;
-  --separator: #38383A;
-  --text-primary: #FFFFFF;
-  --text-secondary: rgba(235, 235, 245, 0.6);
-  --text-tertiary: rgba(235, 235, 245, 0.3);
-  --bubble-incoming: #2C2C2E;
-  --bubble-outgoing: #007AFF;
-  --bubble-incoming-text: #FFFFFF;
-  --bubble-outgoing-text: #FFFFFF;
-  --system-msg-bg: #2C2C2E;
-  --scrollbar-thumb: #38383A;
+  color-scheme: dark;
+
+  --background: #0A0C0F;
+  --background-secondary: #101317;
+  --surface: #161A1F;
+  --surface-secondary: #1D2228;
+  --surface-elevated: #242A31;
+
+  --text-primary: #E8ECF0;
+  --text-secondary: #9BA4AD;
+  --text-tertiary: #8A939C;
+  --text-on-accent: #04211E;
+  --text-on-danger: #1C0503;
+
+  --accent: #4DB6AC;
+  --accent-text: #4DB6AC;
+  --success: #4BA183;
+  --success-text: #56B092;
+  --warning: #D9A441;
+  --warning-text: #D9A441;
+  --danger: #E05548;
+  --danger-text: #EC7468;
+  --info: #4A9DC8;
+  --privacy-accent: #35BFB2;
+
+  --border: #2A3138;
+  --border-strong: #68727C;
+  --field-border: #414B55;
+  --separator: #1E242A;
+
+  --window-border: #2A3138;
+  --title-bar-background: #1A1F25;
+  --title-bar-background-unfocused: #13171C;
+  --title-bar-text: #D2D8DE;
+  --control-close: #D06058;
+  --control-minimize: #C9A24E;
+  --control-maximize: #4FA69F;
+  --menu-bar-background: #0A0C0F;
+  --menu-bar-text: #AEB6BE;
+  --menu-bar-capsule: rgb(174 182 190 / 0.14);
+  --dock-background: #14181D;
+  --dock-border: #2A3138;
+  --shadow: rgb(0 0 0 / 0.5);
+  --window-shadow: rgb(0 0 0 / 0.6);
+  --scrim: rgb(0 0 0 / 0.6);
 }
+
+/* Tailwind's own palette is switched off: a class can only name a token. */
+@theme {
+  --color-*: initial;
+  --spacing: 4px;
+  --breakpoint-*: initial;
+  --breakpoint-md: 760px;
+  --breakpoint-lg: 1000px;
+
+  --radius-*: initial;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-bubble: 16px;
+  --radius-window: 8px;
+  --radius-window-wide: 13px;
+  --radius-full: 9999px;
+
+  --text-*: initial;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-small: 13px;
+  --text-small--line-height: 18px;
+  --text-body: 15px;
+  --text-body--line-height: 21px;
+  --text-heading: 17px;
+  --text-heading--line-height: 22px;
+  --text-title: 22px;
+  --text-title--line-height: 28px;
+}
+
+@theme inline {
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-background: var(--background);
+  --color-background-secondary: var(--background-secondary);
+  --color-surface: var(--surface);
+  --color-surface-secondary: var(--surface-secondary);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-title-bar: var(--title-bar-background);
+  --color-title-bar-unfocused: var(--title-bar-background-unfocused);
+  --color-menu-bar: var(--menu-bar-background);
+  --color-menu-bar-capsule: var(--menu-bar-capsule);
+  --color-dock: var(--dock-background);
+  --color-dock-border: var(--dock-border);
+  --color-window-border: var(--window-border);
+  --color-accent: var(--accent);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-field-border: var(--field-border);
+  --color-separator: var(--separator);
+  --color-scrim: var(--scrim);
+  --color-media: var(--media-background);
+  --color-media-control: var(--media-control);
+  --color-media-scrim: var(--media-scrim);
+
+  --text-color-primary: var(--text-primary);
+  --text-color-secondary: var(--text-secondary);
+  --text-color-tertiary: var(--text-tertiary);
+  --text-color-on-accent: var(--text-on-accent);
+  --text-color-on-danger: var(--text-on-danger);
+  --text-color-accent: var(--accent-text);
+  --text-color-success: var(--success-text);
+  --text-color-warning: var(--warning-text);
+  --text-color-danger: var(--danger-text);
+  --text-color-on-media: var(--media-text);
+  --text-color-title-bar: var(--title-bar-text);
+  --text-color-menu-bar: var(--menu-bar-text);
+  --text-color-control-close: var(--control-close);
+  --text-color-control-minimize: var(--control-minimize);
+  --text-color-control-maximize: var(--control-maximize);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", monospace;
+  --shadow-raised: 0 1px 2px var(--shadow);
+  --shadow-floating: 0 8px 24px var(--shadow);
+  --shadow-window: 0 5px 30px var(--window-shadow);
+  --shadow-window-unfocused: 0 3px 15px var(--window-shadow);
+}
+
+/* Tab brought the focus here: see useKeyboardFocus. */
+@custom-variant keyboard-focus (:root[data-keyboard] &:focus-within);
+/* A phone on its side: every line counts, and there is width to share one. */
+@custom-variant short (@media (max-height: 479px) and (min-width: 560px));
+@custom-variant hover (@media (hover: hover) { &:hover });
 
 @layer base {
+  :root {
+    /* The side of a control: what a finger needs, or what a pointer needs. */
+    --target: 44px;
+    --menu-bar-height: 44px;
+    --title-bar-height: 44px;
+    --header-height: 52px;
+    /* A window narrower than this keeps its text closer to its edges: see AppWindow. */
+    --pane-margin: 14px;
+    /* Lines stay readable and both sides of a talk stay in view, however wide the window is. */
+    --reading-width: 828px;
+  }
+
+  @media (min-width: 1000px) {
+    :root {
+      --menu-bar-height: 36px;
+    }
+  }
+
+  @media (min-width: 1000px) and (pointer: fine) {
+    :root {
+      --target: 32px;
+      --menu-bar-height: 32px;
+      --title-bar-height: 38px;
+      --header-height: 46px;
+    }
+  }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--background);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 21px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /*
+   * As tall as what can be seen: useViewport keeps `--app-height` up to date, so the on-screen keyboard
+   * takes room from the messages and never lies over the text field.
+   */
+  #root {
+    position: fixed;
+    top: var(--app-top, 0px);
+    left: 0;
+    right: 0;
+    height: var(--app-height, 100dvh);
+  }
+
+  /*
+   * The app's default wallpaper is one file, so it can be exchanged. Without it, and for whoever saves
+   * data, there is the theme's plain grid.
+   */
+  .wallpaper {
+    background-color: var(--background);
+    background-image:
+      url("/wallpaper.webp"),
+      linear-gradient(to right, var(--separator) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--separator) 1px, transparent 1px);
+    background-position: center, center, center;
+    background-size: cover, 40px 40px, 40px 40px;
+  }
+
+  /* Upright, only a part of it fits: the part with the cat. */
+  @media (orientation: portrait) {
+    .wallpaper { background-position: 27% center, center, center; }
+  }
+
+  @media (prefers-reduced-data: reduce) {
+    .wallpaper {
+      background-image:
+        linear-gradient(to right, var(--separator) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--separator) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+  }
+
+  :root[data-save-data] .wallpaper {
+    background-image:
+      linear-gradient(to right, var(--separator) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--separator) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
-  ::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background-color: var(--scrollbar-thumb);
-    border-radius: 3px;
-  }
-
-  html, body, #root {
-    height: 100dvh;
-    overflow: hidden;
-    background: var(--bg-page);
-    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro', system-ui, sans-serif;
-  }
-
-  body {
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
-  }
-
-  input, textarea {
-    outline: none;
-    font-size: 16px; /* prevents iOS zoom on focus */
-  }
-
-  /* Prevent pull-to-refresh and overscroll in standalone mode */
-  html, body {
-    overscroll-behavior: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  /* Prevent text selection on UI elements (keep on messages) */
-  button, [role="button"], nav, header {
+  button, [role="button"], nav, header, label {
     -webkit-user-select: none;
     user-select: none;
   }
 
-  /* Smooth touch interactions */
-  button, [role="button"] {
-    -webkit-tap-highlight-color: transparent;
+  button {
+    cursor: pointer;
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  /* Standalone mode: extra top padding for status bar */
-  @media all and (display-mode: standalone) {
-    body {
-      padding-top: max(env(safe-area-inset-top), 20px);
+  button:disabled {
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  input, textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  ::placeholder {
+    color: var(--text-tertiary);
+    opacity: 1;
+  }
+
+  /* Under 16 px, iOS zooms the page into a field that gets the keyboard. */
+  @media (pointer: coarse) {
+    input, textarea {
+      font-size: 16px !important;
+    }
+  }
+
+  dialog {
+    color: inherit;
+  }
+
+  dialog::backdrop {
+    background: var(--scrim);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
     }
   }
 }
 
 @layer utilities {
-  .glass-card {
-    background: var(--bg-surface);
-    border: none;
-    border-radius: 12px;
+  .size-target {
+    width: var(--target);
+    height: var(--target);
   }
 
-  .animate-drop {
-    animation: drop 0.3s ease-in forwards;
+  .min-h-target {
+    min-height: var(--target);
   }
 
-  .animate-pulse-glow {
-    animation: pulse-glow 1.5s ease-in-out infinite;
+  .h-menu-bar { height: var(--menu-bar-height); }
+  .h-title-bar { height: var(--title-bar-height); }
+  .h-header { height: var(--header-height); }
+  .min-h-header { min-height: var(--header-height); }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .animate-explode {
-    animation: explode 0.3s ease-out;
-  }
+  .tint-neutral { background-color: color-mix(in srgb, var(--text-tertiary) 16%, transparent); }
+  .tint-accent { background-color: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .tint-success { background-color: color-mix(in srgb, var(--success) 14%, transparent); }
+  .tint-warning { background-color: color-mix(in srgb, var(--warning) 14%, transparent); }
+  .tint-danger { background-color: color-mix(in srgb, var(--danger) 14%, transparent); }
 
-  .animate-slide-up {
-    animation: slide-up 0.3s ease-out;
-  }
+  .animate-appear { animation: appear 0.16s ease-out; }
+  .animate-window { animation: window 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .animate-panel { animation: panel 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .animate-sheet { animation: sheet 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .animate-recording { animation: recording 1.4s ease-in-out infinite; }
+  .animate-working { animation: working 1.6s ease-in-out infinite; }
 
-  .animate-fade-in {
-    animation: fade-in 0.2s ease-out;
-  }
+  /* Games. */
+  .animate-drop { animation: drop 0.3s ease-in forwards; }
+  .animate-glow { animation: glow 1.5s ease-in-out infinite; }
+  .animate-bubble-pulse { animation: explode 0.3s ease-out; }
 
-  .animate-view-enter {
-    animation: view-enter 0.25s ease-out;
-  }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+}
 
-  .animate-bubble-pulse {
-    animation: bubble-pulse 0.3s ease-out;
-  }
+@keyframes appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
-  .no-scrollbar {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
+@keyframes window {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
 
-  .no-scrollbar::-webkit-scrollbar {
-    display: none;
-  }
+@keyframes panel {
+  from { transform: translateX(-24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes sheet {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes recording {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@keyframes working {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
 }
 
 @keyframes drop {
@@ -195,34 +535,12 @@
   to { transform: translateY(0); opacity: 1; }
 }
 
-@keyframes pulse-glow {
-  0%, 100% { box-shadow: 0 0 8px rgba(59, 130, 246, 0.4); }
-  50% { box-shadow: 0 0 20px rgba(59, 130, 246, 0.8); }
-}
-
 @keyframes explode {
-  0% { transform: scale(1); }
-  50% { transform: scale(1.4); }
-  100% { transform: scale(1); }
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.3); }
 }
 
-@keyframes slide-up {
-  from { transform: translateY(20px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes bubble-pulse {
-  0% { transform: scale(1); }
-  50% { transform: scale(1.25); }
-  100% { transform: scale(1); }
-}
-
-@keyframes view-enter {
-  from { opacity: 0; transform: translateX(8px); }
-  to { opacity: 1; transform: translateX(0); }
+@keyframes glow {
+  0%, 100% { box-shadow: 0 0 0 2px var(--text-primary); }
+  50% { box-shadow: 0 0 0 4px var(--accent); }
 }

@@ -15,7 +15,7 @@ import type {
   LudoAction,
   GameControlPayload,
 } from '../../protocol/messages.ts';
-import PeerAvatar from '../../components/PeerAvatar.tsx';
+import Avatar from '../../components/Avatar.tsx';
 
 /** Convert a web LudoTokenPosition to iOS Swift enum JSON format */
 function positionToiOS(pos: LudoTokenPosition): Record<string, unknown> {
@@ -98,8 +98,8 @@ function broadcastTurnChanged(currentPlayerIndex: number, turnNumber: number): v
 // Constants
 // ---------------------------------------------------------------------------
 
-const PLAYER_COLORS = ['#DC2626', '#16A34A', '#EAB308', '#2563EB'] as const;
-const PLAYER_LIGHT_COLORS = ['#FEE2E2', '#DCFCE7', '#FEF9C3', '#DBEAFE'] as const;
+const PLAYER_COLORS = ['var(--ludo-red)', 'var(--ludo-green)', 'var(--ludo-yellow)', 'var(--ludo-blue)'] as const;
+const PLAYER_LIGHT_COLORS = ['var(--ludo-red-pale)', 'var(--ludo-green-pale)', 'var(--ludo-yellow-pale)', 'var(--ludo-blue-pale)'] as const;
 const PLAYER_COLOR_NAMES = ['Red', 'Green', 'Yellow', 'Blue'] as const;
 const SAFE_POSITIONS = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
 const BOARD_CELLS = 52;
@@ -431,8 +431,8 @@ function DiceFace({ value, rolling, color }: { value: number | null; rolling: bo
   const dots = value ? (DOT_LAYOUTS[value] ?? []) : [];
   return (
     <div
-      className={`w-16 h-16 rounded-xl flex items-center justify-center relative shadow-lg ${rolling ? 'animate-bounce' : ''}`}
-      style={{ backgroundColor: 'var(--bg-surface)', border: `2px solid ${color}` }}
+      className={`w-16 h-16 rounded-md flex items-center justify-center relative shadow-floating ${rolling ? 'animate-bounce' : ''}`}
+      style={{ backgroundColor: 'var(--surface)', border: `2px solid ${color}` }}
     >
       {value ? (
         <svg viewBox="0 0 100 100" className="w-12 h-12">
@@ -441,7 +441,7 @@ function DiceFace({ value, rolling, color }: { value: number | null; rolling: bo
           ))}
         </svg>
       ) : (
-        <span className="text-2xl" style={{ color: 'var(--text-tertiary)' }}>?</span>
+        <span className="text-title text-tertiary">?</span>
       )}
     </div>
   );
@@ -464,20 +464,20 @@ function TokenPiece({
   onClick?: () => void;
   small?: boolean;
 }) {
-  const color = PLAYER_COLORS[playerIndex] ?? '#888';
+  const color = PLAYER_COLORS[playerIndex] ?? 'var(--ludo-line)';
   const size = small ? 'w-4 h-4' : 'w-6 h-6';
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={!onClick}
-      className={`${size} rounded-full border-2 border-white shadow-md transition-all ${
+      className={`${size} rounded-full border-2 border-(--ludo-token-edge) shadow-raised transition-all ${
         isHighlighted ? 'ring-2 ring-offset-1 animate-pulse scale-110 cursor-pointer z-10' : ''
       } ${onClick ? 'cursor-pointer active:scale-90' : 'cursor-default'}`}
       style={{ backgroundColor: color }}
     >
       {!small && (
-        <span className="text-[8px] font-bold text-white leading-none flex items-center justify-center h-full">
+        <span className="text-[8px] font-bold text-(--ludo-token-edge) leading-none flex items-center justify-center h-full">
           {tokenIndex + 1}
         </span>
       )}
@@ -582,7 +582,7 @@ function Ludo({ onBack }: LudoProps) {
     [ludoState],
   );
 
-  const currentPlayerColor = PLAYER_COLORS[ludoState?.currentPlayerIndex ?? 0] ?? '#DC2626';
+  const currentPlayerColor = PLAYER_COLORS[ludoState?.currentPlayerIndex ?? 0] ?? 'var(--ludo-red)';
 
   const validMoveTokenIndices = useMemo(
     () => new Set(validMoves.map(m => m.tokenIndex)),
@@ -1055,9 +1055,9 @@ function Ludo({ onBack }: LudoProps) {
         row <= 7 && col >= 7 ? 2 :
         row >= 7 && col <= 7 ? 0 :
         3;
-      bgColor = PLAYER_COLORS[quadrant] ?? '#888';
+      bgColor = PLAYER_COLORS[quadrant] ?? 'var(--ludo-line)';
       // Blend with opacity
-      bgColor = `${bgColor}66`;
+      bgColor = `color-mix(in srgb, ${bgColor} 40%, transparent)`;
     } else if (homeColOwner != null) {
       // Home column cell
       bgColor = `${PLAYER_COLORS[homeColOwner]}40`;
@@ -1066,11 +1066,11 @@ function Ludo({ onBack }: LudoProps) {
       // Track cell
       const startColor = getStartPositionColor(trackStep);
       if (startColor != null) {
-        bgColor = PLAYER_LIGHT_COLORS[startColor] ?? '#f3f4f6';
+        bgColor = PLAYER_LIGHT_COLORS[startColor] ?? 'var(--ludo-path)';
       } else {
-        bgColor = 'rgba(156, 163, 175, 0.15)';
+        bgColor = 'var(--surface-secondary)';
       }
-      borderColor = 'rgba(156, 163, 175, 0.25)';
+      borderColor = 'var(--border)';
     } else if (yardOwner != null) {
       // Yard area — subtle colored background
       bgColor = `${PLAYER_COLORS[yardOwner]}18`;
@@ -1111,7 +1111,7 @@ function Ludo({ onBack }: LudoProps) {
       >
         {/* Safe spot indicator */}
         {isSafe && (
-          <div className="absolute text-[6px] text-orange-400 opacity-70" style={{ fontSize: 'clamp(4px, 0.5vw, 7px)' }}>
+          <div className="absolute text-[6px] text-(--ludo-ink) opacity-70" style={{ fontSize: 'clamp(4px, 0.5vw, 7px)' }}>
             ★
           </div>
         )}
@@ -1158,35 +1158,28 @@ function Ludo({ onBack }: LudoProps) {
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Top bar */}
-      <div
-        className="flex items-center gap-3 px-4 py-3 backdrop-blur-sm"
-        style={{
-          borderBottomWidth: '1px',
-          borderBottomStyle: 'solid',
-          borderBottomColor: 'var(--separator)',
-          backgroundColor: 'var(--bg-surface)',
-        }}
+      <div className="flex min-h-header shrink-0 items-center gap-3 border-b border-separator bg-background-secondary px-4"
       >
-        <button type="button" onClick={onBack} className="transition-colors" style={{ color: 'var(--text-secondary)' }}>
+        <button type="button" aria-label="Back" onClick={onBack} className="flex size-target items-center justify-center text-secondary">
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <span className="text-lg">🎲</span>
-        <span className="text-sm font-medium flex-1" style={{ color: 'var(--text-primary)' }}>Ludo</span>
+        <span className="text-heading">🎲</span>
+        <span className="text-small font-medium flex-1 text-primary">Ludo</span>
         <button
           type="button"
           onClick={handleQuit}
-          className="text-red-400 hover:text-red-300 transition-colors flex items-center gap-1 text-xs"
+          className="flex min-h-target items-center gap-1 text-small text-danger"
         >
           <LogOut className="h-3.5 w-3.5" /> Leave
         </button>
       </div>
 
-      <div className="flex-1 flex flex-col items-center p-3 sm:p-4 min-h-0 overflow-y-auto">
+      <div className="flex-1 flex flex-col items-center p-3 md:p-4 min-h-0 overflow-y-auto">
         {/* Player info bar */}
         <div className="flex flex-wrap gap-2 justify-center w-full max-w-[min(100%,24rem)] mb-2">
           {ludoState.players.map((player) => {
             const isCurrent = player.playerIndex === ludoState.currentPlayerIndex;
-            const color = PLAYER_COLORS[player.playerIndex] ?? '#888';
+            const color = PLAYER_COLORS[player.playerIndex] ?? 'var(--ludo-line)';
             const peer = peers.find((p) => p.peerId === player.id);
             const name =
               player.id === localPeerId
@@ -1196,19 +1189,19 @@ function Ludo({ onBack }: LudoProps) {
             return (
               <div
                 key={player.playerIndex}
-                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs transition-all ${
+                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-caption transition-all ${
                   isCurrent ? 'ring-2 ring-offset-1' : 'opacity-70'
                 } ${player.isFinished ? 'opacity-50' : ''}`}
                 style={{
-                  backgroundColor: `${color}18`,
+                  backgroundColor: `color-mix(in srgb, ${color} 10%, transparent)`,
                   '--tw-ring-color': isCurrent ? color : undefined,
                   borderLeft: `3px solid ${color}`,
                 } as React.CSSProperties}
               >
                 {player.isAI ? (
-                  <span className="text-sm">🤖</span>
+                  <span className="text-small">🤖</span>
                 ) : (
-                  <PeerAvatar
+                  <Avatar
                     emoji={
                       player.id === localPeerId
                         ? userProfile.avatarEmoji
@@ -1222,11 +1215,11 @@ function Ludo({ onBack }: LudoProps) {
                     size="sm"
                   />
                 )}
-                <span style={{ color: 'var(--text-primary)' }} className="font-medium truncate max-w-[4rem]">
+                <span className="font-medium truncate max-w-[4rem] text-primary">
                   {name}
                 </span>
                 {tokensHome > 0 && (
-                  <span className="text-[10px] px-1 rounded" style={{ backgroundColor: `${color}30`, color }}>
+                  <span className="text-caption px-1 rounded-sm" style={{ backgroundColor: `color-mix(in srgb, ${color} 20%, transparent)` }}>
                     {tokensHome}/4
                   </span>
                 )}
@@ -1238,8 +1231,8 @@ function Ludo({ onBack }: LudoProps) {
         {/* Board */}
         <div className="w-full max-w-[min(100%,24rem)] mx-auto">
           <div
-            className="rounded-xl shadow-lg overflow-hidden"
-            style={{ aspectRatio: '1', backgroundColor: 'var(--bg-surface)', border: '1.5px solid var(--separator)' }}
+            className="rounded-md shadow-floating overflow-hidden"
+            style={{ aspectRatio: '1', backgroundColor: 'var(--surface)', border: '1.5px solid var(--separator)' }}
           >
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(15, 1fr)', gridTemplateRows: 'repeat(15, 1fr)', width: '100%', height: '100%', gap: '1px', padding: '1px' }}>
               {Array.from({ length: 225 }, (_, i) => renderCell(Math.floor(i / 15), i % 15))}
@@ -1250,7 +1243,7 @@ function Ludo({ onBack }: LudoProps) {
         {/* Dice + Status */}
         <div className="flex flex-col items-center gap-2 mt-3">
           {/* Status text */}
-          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-small font-medium text-secondary">
             {isFinished
               ? winnerPlayer
                 ? isLocalWinner
@@ -1259,7 +1252,7 @@ function Ludo({ onBack }: LudoProps) {
                 : 'Game Over'
               : isMyTurn
                 ? canRoll
-                  ? 'Your turn — tap to roll'
+                  ? 'Your turn: tap to roll'
                   : canSelect
                     ? 'Select a token to move'
                     : rolling
@@ -1282,7 +1275,7 @@ function Ludo({ onBack }: LudoProps) {
                 <button
                   type="button"
                   onClick={handleRollDice}
-                  className="px-5 py-2.5 rounded-xl text-white text-sm font-semibold shadow-lg transition-all active:scale-95"
+                  className="px-5 py-2.5 rounded-md text-(--ludo-token-edge) text-small font-semibold shadow-floating transition-all active:scale-95"
                   style={{ backgroundColor: currentPlayerColor }}
                 >
                   Roll
@@ -1294,7 +1287,7 @@ function Ludo({ onBack }: LudoProps) {
           {/* Valid moves indicator */}
           {canSelect && validMoves.length > 0 && (
             <div className="flex gap-1 items-center">
-              <span className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+              <span className="text-caption text-tertiary">
                 {validMoves.length} token{validMoves.length !== 1 ? 's' : ''} can move
               </span>
             </div>
@@ -1303,8 +1296,8 @@ function Ludo({ onBack }: LudoProps) {
 
         {/* Game Over overlay */}
         {isFinished && (
-          <div className="glass-card p-5 text-center space-y-3 animate-slide-up mt-3">
-            <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+          <div className="rounded-lg border border-border bg-surface p-5 text-center space-y-3 animate-appear mt-3">
+            <h3 className="text-heading font-bold text-primary">
               {isLocalWinner
                 ? 'Victory! 🎉'
                 : winnerPlayer
@@ -1312,7 +1305,7 @@ function Ludo({ onBack }: LudoProps) {
                   : 'Game Over'}
             </h3>
             {ludoState.finishOrder.length > 0 && (
-              <div className="text-xs space-y-1" style={{ color: 'var(--text-secondary)' }}>
+              <div className="text-caption space-y-1 text-secondary">
                 {ludoState.finishOrder.map((pidx, rank) => {
                   const p = findPlayer(ludoState, pidx);
                   return (
@@ -1328,20 +1321,14 @@ function Ludo({ onBack }: LudoProps) {
               <button
                 type="button"
                 onClick={handleRematch}
-                className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
+                className="flex min-h-target items-center gap-1.5 rounded-md bg-accent px-4 text-body font-semibold text-on-accent"
               >
                 <RotateCcw className="h-4 w-4" /> Rematch
               </button>
               <button
                 type="button"
                 onClick={handleQuit}
-                className="px-4 py-2 text-sm rounded-lg transition-colors"
-                style={{
-                  borderWidth: '1px',
-                  borderStyle: 'solid',
-                  borderColor: 'var(--separator)',
-                  color: 'var(--text-secondary)',
-                }}
+                className="min-h-target rounded-md border border-border bg-surface-secondary px-4 text-body font-semibold text-primary"
               >
                 Back to Lobby
               </button>

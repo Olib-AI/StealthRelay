@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Lock, ShieldAlert, WifiOff } from 'lucide-react';
 import { notProtectedText } from '../protocol/join-policy.ts';
 import { useConnectionStore } from '../stores/connection.ts';
+import { Notice } from '../ui/Notice.tsx';
+import { LockIcon, OfflineIcon, ShieldAlertIcon } from '../ui/icons.tsx';
 
 const STILL_WAITING_AFTER_MS = 20_000;
 
@@ -53,29 +54,16 @@ function SecurityBanner() {
 
   if (reconnecting) {
     return (
-      <div role="status" className="shrink-0 flex items-start gap-2 px-4 py-2 text-[12px]" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
-        <WifiOff className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-        <span>Lost the connection to the relay. Trying again. What you write goes out when it's back, if that's within a few minutes.</span>
-      </div>
+      <Notice isBar role="status" tone="warning" icon={OfflineIcon}>
+        Lost the connection to the relay. Trying again. What you write goes out when it's back, if that's within a few minutes.
+      </Notice>
     );
   }
   if (hostOffline && !warn) {
-    return (
-      <div role="status" className="shrink-0 flex items-start gap-2 px-4 py-2 text-[12px]" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
-        <WifiOff className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-        <span>The host is offline. Messages wait until they're back.</span>
-      </div>
-    );
+    return <Notice isBar role="status" tone="warning" icon={OfflineIcon}>The host is offline. Messages wait until they're back.</Notice>;
   }
   if (!text) return null;
-
-  const Icon = warn ? ShieldAlert : Lock;
-  return (
-    <div role="status" className="shrink-0 flex items-start gap-2 px-4 py-2 text-[12px]" style={{ backgroundColor: 'var(--bg-surface)', color: warn ? '#FF453A' : 'var(--text-secondary)' }}>
-      <Icon className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-      <span>{text}</span>
-    </div>
-  );
+  return <Notice isBar role="status" tone={warn ? 'danger' : 'accent'} icon={warn ? ShieldAlertIcon : LockIcon}>{text}</Notice>;
 }
 
 export default SecurityBanner;

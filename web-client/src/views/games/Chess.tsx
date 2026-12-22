@@ -6,7 +6,7 @@ import { usePoolStore } from '../../stores/pool.ts';
 import { transport } from '../../transport/websocket.ts';
 import { appleTimestamp } from '../../utils/time.ts';
 import type { ChessAction, ChessPiece, ChessState, ChessPieceType, ChessColor, GameControlPayload } from '../../protocol/messages.ts';
-import PeerAvatar from '../../components/PeerAvatar.tsx';
+import Avatar from '../../components/Avatar.tsx';
 
 const PIECE_SVG: Record<ChessColor, Record<ChessPieceType, string>> = {
   white: {
@@ -536,10 +536,10 @@ function Chess({ onBack }: ChessProps) {
     const isLastMove = lastMoveSquares.has(sq);
 
     // Square background: base color → last move overlay → selected overlay → check
-    const baseBg = isLight ? '#EDD9B8' : '#B3875C';
-    const bgColor = isKingCheck ? 'rgba(239,68,68,0.5)'
-      : isSelected ? 'rgba(115,165,64,0.5)'
-      : isLastMove ? (isLight ? '#F5F682' : '#B9CA43')
+    const baseBg = isLight ? 'var(--chess-light)' : 'var(--chess-dark)';
+    const bgColor = isKingCheck ? 'var(--chess-check)'
+      : isSelected ? 'var(--chess-move)'
+      : isLastMove ? (isLight ? 'var(--chess-last-light)' : 'var(--chess-last-dark)')
       : baseBg;
 
     return (
@@ -548,7 +548,7 @@ function Chess({ onBack }: ChessProps) {
         type="button"
         onClick={() => handleSquareClick(sq)}
         className={`aspect-square flex items-center justify-center text-[clamp(1.1rem,4vw,1.6rem)] relative transition-all
-          ${isKingCheck ? 'ring-2 ring-red-500 ring-inset' : ''}
+          ${isKingCheck ? 'ring-2 ring-danger ring-inset' : ''}
         `}
         style={{ backgroundColor: bgColor }}
       >
@@ -558,17 +558,17 @@ function Chess({ onBack }: ChessProps) {
             alt={`${piece.color} ${piece.type}`}
             className={`w-[65%] h-[65%] select-none pointer-events-none ${
               piece.color === 'white'
-                ? 'drop-shadow-[0_0_1px_rgba(0,0,0,0.8)] [filter:drop-shadow(0_0.5px_0.8px_rgba(0,0,0,0.4))]'
+                ? '[filter:drop-shadow(0_0.5px_0.8px_var(--shadow))]'
                 : ''
             }`}
             draggable={false}
           />
         )}
         {isLegalTarget && !piece && (
-          <div className="absolute h-2.5 w-2.5 sm:h-3 sm:w-3 rounded-full bg-blue-500/40" />
+          <div className="absolute h-2.5 w-2.5 md:h-3 md:w-3 rounded-full bg-(--chess-frame) opacity-50" />
         )}
         {isLegalTarget && piece && (
-          <div className="absolute inset-0 rounded-sm ring-2 ring-inset ring-blue-400/60" />
+          <div className="absolute inset-0 rounded-sm ring-2 ring-inset ring-info/60" />
         )}
       </button>
     );
@@ -577,18 +577,18 @@ function Chess({ onBack }: ChessProps) {
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Top bar */}
-      <div className="flex items-center gap-3 px-4 py-3 backdrop-blur-sm" style={{ borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)', backgroundColor: 'var(--bg-surface)' }}>
-        <button type="button" onClick={onBack} className="transition-colors" style={{ color: 'var(--text-secondary)' }}>
+      <div className="flex min-h-header shrink-0 items-center gap-3 border-b border-separator bg-background-secondary px-4">
+        <button type="button" aria-label="Back" onClick={onBack} className="flex size-target items-center justify-center text-secondary">
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <span className="text-lg">♟️</span>
-        <span className="text-sm font-medium flex-1" style={{ color: 'var(--text-primary)' }}>Chess</span>
-        <button type="button" onClick={handleQuit} className="text-red-400 hover:text-red-300 transition-colors flex items-center gap-1 text-xs">
+        <span className="text-heading">♟️</span>
+        <span className="text-small font-medium flex-1 text-primary">Chess</span>
+        <button type="button" onClick={handleQuit} className="flex min-h-target items-center gap-1 text-small text-danger">
           <LogOut className="h-3.5 w-3.5" /> Leave
         </button>
       </div>
 
-      <div className="flex-1 flex flex-col items-center p-3 sm:p-4 min-h-0">
+      <div className="flex-1 flex flex-col items-center p-3 md:p-4 min-h-0">
         {/* Fixed board area — doesn't shift with content below */}
         <div className="flex flex-col items-center w-full max-w-[min(100%,24rem)] mx-auto mt-2">
           {/* Opponent info + captured pieces */}
@@ -597,14 +597,14 @@ function Chess({ onBack }: ChessProps) {
             const capturedColor = player.playerIndex === 0 ? 'black' : 'white';
             return (
               <div key={player.id} className="flex items-center gap-2 w-full mb-1.5 px-0.5">
-                <PeerAvatar
+                <Avatar
                   emoji={peer?.avatarEmoji ?? player.profile?.avatarEmoji ?? '😀'}
                   colorIndex={peer?.avatarColorIndex ?? player.profile?.avatarColorIndex ?? 0}
                   size="sm"
                 />
-                <p className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>{peer?.displayName ?? player.name}</p>
+                <p className="text-caption font-medium truncate text-primary">{peer?.displayName ?? player.name}</p>
                 {gameState.capturedPieces[capturedColor].length > 0 && (
-                  <div className="flex gap-0.5 flex-wrap flex-1 justify-end bg-[#B3875C]/40 rounded px-1.5 py-0.5">
+                  <div className="flex gap-0.5 flex-wrap flex-1 justify-end bg-(--chess-dark) rounded-sm px-1.5 py-0.5">
                     {gameState.capturedPieces[capturedColor].map((pt, i) => (
                       <img key={i} src={PIECE_SVG[capturedColor][pt]} alt={pt} className="h-4 w-4" />
                     ))}
@@ -615,7 +615,7 @@ function Chess({ onBack }: ChessProps) {
           })}
 
           {/* Board */}
-          <div className="bg-[#5C3A1E] p-0.5 rounded-lg shadow-lg w-full">
+          <div className="bg-(--chess-frame) p-0.5 rounded-lg shadow-floating w-full">
             <div className="grid grid-cols-8">
               {Array.from({ length: 64 }, (_, i) => renderSquare(Math.floor(i / 8), i % 8))}
             </div>
@@ -623,13 +623,13 @@ function Chess({ onBack }: ChessProps) {
 
           {/* Self info + captured pieces */}
           <div className="flex items-center gap-2 w-full mt-1.5 px-0.5">
-            <PeerAvatar emoji={userProfile.avatarEmoji} colorIndex={userProfile.avatarColorIndex} size="sm" />
-            <p className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>{userProfile.displayName} (you)</p>
+            <Avatar emoji={userProfile.avatarEmoji} colorIndex={userProfile.avatarColorIndex} size="sm" />
+            <p className="text-caption font-medium truncate text-primary">{userProfile.displayName} (you)</p>
             {(() => {
               const capColor = myColor === 'white' ? 'black' as const : 'white' as const;
               const pieces = gameState.capturedPieces[capColor];
               return pieces.length > 0 ? (
-                <div className="flex gap-0.5 flex-wrap flex-1 justify-end bg-[#B3875C]/40 rounded px-1.5 py-0.5">
+                <div className="flex gap-0.5 flex-wrap flex-1 justify-end bg-(--chess-dark) rounded-sm px-1.5 py-0.5">
                   {pieces.map((pt, i) => (
                     <img key={i} src={PIECE_SVG[capColor][pt]} alt={pt} className="h-4 w-4" />
                   ))}
@@ -642,7 +642,7 @@ function Chess({ onBack }: ChessProps) {
         {/* Status */}
         <div className="mt-2 text-center">
           {!gameState.gameOver && (
-            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            <p className="text-small text-secondary">
               {isMyTurn ? (gameState.inCheck ? 'You are in check! Your turn.' : 'Your turn') : `${currentPlayer?.name ?? 'Opponent'}'s turn`}
             </p>
           )}
@@ -650,17 +650,16 @@ function Chess({ onBack }: ChessProps) {
 
         {/* Promotion dialog */}
         {promotionSquare && (
-          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-            <div className="glass-card p-4 space-y-3 animate-slide-up w-full max-w-xs">
-              <p className="text-sm font-medium text-center" style={{ color: 'var(--text-primary)' }}>Promote pawn to:</p>
-              <div className="flex gap-2 sm:gap-3 justify-center">
+          <div className="fixed inset-0 z-50 bg-scrim flex items-center justify-center p-4">
+            <div className="rounded-lg border border-border bg-surface p-4 space-y-3 animate-appear w-full max-w-xs">
+              <p className="text-small font-medium text-center text-primary">Promote pawn to:</p>
+              <div className="flex gap-2 md:gap-3 justify-center">
                 {(['queen', 'rook', 'bishop', 'knight'] as const).map((type) => (
                   <button
                     key={type}
                     type="button"
                     onClick={() => handlePromotion(type)}
-                    className="h-12 w-12 sm:h-14 sm:w-14 rounded-lg flex items-center justify-center transition-colors p-2"
-                    style={{ backgroundColor: 'var(--bg-tertiary)' }}
+                    className="h-12 w-12 md:h-14 md:w-14 rounded-lg flex items-center justify-center transition-colors p-2 bg-surface-secondary"
                   >
                     <img src={PIECE_SVG[myColor][type]} alt={type} className="w-full h-full" />
                   </button>
@@ -672,17 +671,17 @@ function Chess({ onBack }: ChessProps) {
 
         {/* Game over */}
         {gameState.gameOver && (
-          <div className="glass-card p-5 text-center space-y-3 animate-slide-up mt-2">
-            <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+          <div className="rounded-lg border border-border bg-surface p-5 text-center space-y-3 animate-appear mt-2">
+            <h3 className="text-heading font-bold text-primary">
               {gameState.isCheckmate
                 ? winner?.id === localPeerId ? 'Checkmate! You won! 🎉' : `Checkmate! ${winner?.name ?? 'Opponent'} wins!`
                 : 'Stalemate - Draw!'}
             </h3>
             <div className="flex gap-3 justify-center">
-              <button type="button" onClick={handleRematch} className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors">
+              <button type="button" onClick={handleRematch} className="flex min-h-target items-center gap-1.5 rounded-md bg-accent px-4 text-body font-semibold text-on-accent">
                 <RotateCcw className="h-4 w-4" /> Rematch
               </button>
-              <button type="button" onClick={handleQuit} className="px-4 py-2 text-sm rounded-lg transition-colors" style={{ borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-secondary)' }}>
+              <button type="button" onClick={handleQuit} className="min-h-target rounded-md border border-border bg-surface-secondary px-4 text-body font-semibold text-primary">
                 Back to Lobby
               </button>
             </div>
@@ -692,13 +691,13 @@ function Chess({ onBack }: ChessProps) {
         {/* Move history — scrollable, doesn't push the board */}
         {gameState.moveHistory.length > 0 && (
           <div className="w-full max-w-[min(100%,24rem)] mt-2">
-            <p className="text-xs mb-1" style={{ color: 'var(--text-tertiary)' }}>Move History</p>
+            <p className="text-caption mb-1 text-tertiary">Move History</p>
             <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
               {gameState.moveHistory.map((move, i) => {
                 const files = 'abcdefgh';
                 const notation = `${files[move.fromCol] ?? '?'}${move.fromRow + 1}→${files[move.toCol] ?? '?'}${move.toRow + 1}`;
                 return (
-                  <span key={i} className="text-[11px] px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>
+                  <span key={i} className="rounded-sm bg-surface-secondary px-1.5 py-0.5 text-caption text-secondary">
                     {Math.floor(i / 2) + 1}{i % 2 === 0 ? '.' : '...'} {notation}
                   </span>
                 );

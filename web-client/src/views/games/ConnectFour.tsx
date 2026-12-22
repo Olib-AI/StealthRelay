@@ -4,15 +4,14 @@ import { useGameStore } from '../../stores/game.ts';
 import { useConnectionStore } from '../../stores/connection.ts';
 import { usePoolStore } from '../../stores/pool.ts';
 import { transport } from '../../transport/websocket.ts';
-import { AVATAR_COLORS } from '../../protocol/constants.ts';
 import { appleTimestamp } from '../../utils/time.ts';
 import type { ConnectFourAction, ConnectFourState, ConnectFourCell, GameControlPayload } from '../../protocol/messages.ts';
-import PeerAvatar from '../../components/PeerAvatar.tsx';
+import Avatar from '../../components/Avatar.tsx';
 
 const ROWS = 6;
 const COLS = 7;
 // Match iOS: Player 0 = yellow, Player 1 = red
-const PLAYER_COLORS = ['#EAB308', '#EF4444'] as const;
+const PLAYER_COLORS = ['var(--game-two)', 'var(--game-one)'] as const;
 
 function createInitialConnectFourState(sessionID: string): ConnectFourState {
   const cells: ConnectFourCell[] = [];
@@ -171,24 +170,24 @@ function ConnectFour({ onBack }: ConnectFourProps) {
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Top bar */}
-      <div className="flex items-center gap-3 px-4 py-3 backdrop-blur-sm" style={{ borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)', backgroundColor: 'var(--bg-surface)' }}>
-        <button type="button" onClick={onBack} className="transition-colors" style={{ color: 'var(--text-secondary)' }}>
+      <div className="flex min-h-header shrink-0 items-center gap-3 border-b border-separator bg-background-secondary px-4">
+        <button type="button" aria-label="Back" onClick={onBack} className="flex size-target items-center justify-center text-secondary">
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <span className="text-lg">🔴🟡</span>
-        <span className="text-sm font-medium flex-1" style={{ color: 'var(--text-primary)' }}>Connect Four</span>
-        <button type="button" onClick={handleQuit} className="text-red-400 hover:text-red-300 transition-colors flex items-center gap-1 text-xs">
+        <span className="text-heading">🔴🟡</span>
+        <span className="text-small font-medium flex-1 text-primary">Connect Four</span>
+        <button type="button" onClick={handleQuit} className="flex min-h-target items-center gap-1 text-small text-danger">
           <LogOut className="h-3.5 w-3.5" /> Leave
         </button>
       </div>
 
-      <div className="flex-1 flex flex-col items-center justify-center p-3 sm:p-4 space-y-3 sm:space-y-4 overflow-y-auto min-h-0">
+      <div className="flex-1 flex flex-col items-center justify-center p-3 md:p-4 space-y-3 md:space-y-4 overflow-y-auto min-h-0">
         {/* Turn indicator */}
-        <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-center">
+        <div className="flex items-center gap-2 md:gap-3 flex-wrap justify-center">
           {session?.players.map((player) => {
             const peer = peers.find((p) => p.peerId === player.id);
             const isCurrentTurn = gameState.currentPlayerIndex === player.playerIndex;
-            const color = PLAYER_COLORS[player.playerIndex] ?? AVATAR_COLORS[player.colorIndex] ?? '#fff';
+            const color = PLAYER_COLORS[player.playerIndex] ?? 'var(--border-strong)';
             const isLocal = player.id === localPeerId;
 
             return (
@@ -197,15 +196,15 @@ function ConnectFour({ onBack }: ConnectFourProps) {
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${
                   isCurrentTurn ? 'ring-2' : 'opacity-50'
                 }`}
-                style={{ borderColor: color, outlineColor: isCurrentTurn ? color : undefined, backgroundColor: isCurrentTurn ? 'var(--bg-tertiary)' : undefined }}
+                style={{ borderColor: color, outlineColor: isCurrentTurn ? color : undefined, backgroundColor: isCurrentTurn ? 'var(--surface-secondary)' : undefined }}
               >
-                <PeerAvatar
+                <Avatar
                   emoji={peer?.avatarEmoji ?? player.profile?.avatarEmoji ?? '😀'}
                   colorIndex={peer?.avatarColorIndex ?? player.profile?.avatarColorIndex ?? 0}
                   size="sm"
                 />
                 <div>
-                  <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                  <p className="text-caption font-medium text-primary">
                     {isLocal ? userProfile.displayName : (peer?.displayName ?? player.name)}
                   </p>
                   <div className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
@@ -216,7 +215,7 @@ function ConnectFour({ onBack }: ConnectFourProps) {
         </div>
 
         {/* Board */}
-        <div className="bg-blue-800 rounded-xl p-1.5 sm:p-2 shadow-lg shadow-blue-900/50 w-full max-w-[min(100%,28rem)]">
+        <div className="bg-(--game-board) rounded-md p-1.5 md:p-2 w-full max-w-[min(100%,28rem)]">
           {/* Grid — each cell is a full square button, clicking anywhere in the column works */}
           {grid.map((row, rIdx) => (
             <div key={rIdx} className="grid grid-cols-7">
@@ -229,13 +228,13 @@ function ConnectFour({ onBack }: ConnectFourProps) {
                     type="button"
                     onClick={() => handleColumnClick(cIdx)}
                     disabled={!canDrop}
-                    className={`aspect-square p-[3px] sm:p-1 ${canDrop ? 'cursor-pointer hover:bg-blue-700/40' : 'cursor-default'}`}
+                    className={`aspect-square p-[3px] md:p-1 ${canDrop ? 'cursor-pointer hover:bg-(--game-board-hover)' : 'cursor-default'}`}
                   >
-                    <div className={`w-full h-full rounded-full bg-slate-900 flex items-center justify-center ${isWinning ? 'animate-pulse-glow' : ''}`}>
+                    <div className={`w-full h-full rounded-full bg-(--game-hole) flex items-center justify-center ${isWinning ? 'animate-glow' : ''}`}>
                       {cell?.ownerIndex !== null && cell?.ownerIndex !== undefined && (
                         <div
                           className="w-[85%] h-[85%] rounded-full animate-drop"
-                          style={{ backgroundColor: PLAYER_COLORS[cell.ownerIndex] ?? '#fff' }}
+                          style={{ backgroundColor: PLAYER_COLORS[cell.ownerIndex] ?? 'transparent' }}
                         />
                       )}
                     </div>
@@ -248,15 +247,15 @@ function ConnectFour({ onBack }: ConnectFourProps) {
 
         {/* Status */}
         {!gameState.gameOver && currentPlayer && (
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-small text-secondary">
             {currentPlayer.id === localPeerId ? 'Your turn' : `${currentPlayer.name}'s turn`}
           </p>
         )}
 
         {/* Game over overlay */}
         {gameState.gameOver && (
-          <div className="glass-card p-5 text-center space-y-3 animate-slide-up">
-            <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+          <div className="rounded-lg border border-border bg-surface p-5 text-center space-y-3 animate-appear">
+            <h3 className="text-heading font-bold text-primary">
               {winner
                 ? winner.id === localPeerId
                   ? 'You won! 🎉'
@@ -267,15 +266,14 @@ function ConnectFour({ onBack }: ConnectFourProps) {
               <button
                 type="button"
                 onClick={handleRematch}
-                className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
+                className="flex min-h-target items-center gap-1.5 rounded-md bg-accent px-4 text-body font-semibold text-on-accent"
               >
                 <RotateCcw className="h-4 w-4" /> Rematch
               </button>
               <button
                 type="button"
                 onClick={handleQuit}
-                className="px-4 py-2 text-sm rounded-lg transition-colors"
-                style={{ borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-secondary)' }}
+                className="min-h-target rounded-md border border-border bg-surface-secondary px-4 text-body font-semibold text-primary"
               >
                 Back to Lobby
               </button>

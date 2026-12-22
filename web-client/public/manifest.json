@@ -4,9 +4,9 @@
   "description": "Encrypted chat with friends",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "orientation": "any",
+  "background_color": "#0A0C0F",
+  "theme_color": "#0A0C0F",
   "categories": ["social", "communication"],
   "icons": [
     {

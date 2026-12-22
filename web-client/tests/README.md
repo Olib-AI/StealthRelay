@@ -6,6 +6,8 @@
 - `negative.test.ts`: what must be refused. A refusal is only shown by what would have happened
   otherwise, so these finish the exchange and check that no frame opens.
 - `inbound.test.ts`: what a peer or relay may put in front of the UI, and who may say what.
+- `desktop.test.ts`: windows are never resized by a drag, and can always be reached again.
+- `theme.test.ts`: contrast in both themes, no color outside `src/index.css`, nothing from another host.
 
 `src/transport/websocket.ts` needs a browser and is covered by the run described below, not by `npm test`.
 Decisions that matter live in modules these tests import.

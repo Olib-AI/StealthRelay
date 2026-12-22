@@ -17,7 +17,7 @@ function RemoteVideo({ peerID }: { peerID: string }) {
     return () => transport.attachRemoteVideoCanvas(peerID, null);
   }, [peerID]);
   return (
-    <div className="relative rounded-xl overflow-hidden flex items-center justify-center" style={{ backgroundColor: '#1c1c1e' }}>
+    <div className="relative rounded-md overflow-hidden flex items-center justify-center bg-media">
       {/* The canvas keeps its native pixel dimensions (set in playback's
          renderFrame from frame.displayWidth/Height) and CSS letterboxes it
          into the cell. `max-w/h-full` + auto width/height preserves aspect
@@ -28,7 +28,7 @@ function RemoteVideo({ peerID }: { peerID: string }) {
         className="block"
         style={{ maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto' }}
       />
-      <div className="absolute bottom-2 left-2 px-2 py-1 rounded-md text-xs" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}>
+      <div className="absolute bottom-2 left-2 px-2 py-1 rounded-sm text-caption bg-media-scrim">
         {peerID.slice(0, 8)}
       </div>
     </div>
@@ -56,8 +56,7 @@ function LocalPreview({ active }: { active: boolean }) {
       playsInline
       autoPlay
       muted
-      className="absolute bottom-24 right-4 w-28 aspect-[3/4] rounded-lg shadow-lg object-cover border-2 border-white/20"
-      style={{ backgroundColor: '#000' }}
+      className="absolute bottom-24 right-4 w-28 aspect-[3/4] rounded-lg shadow-floating object-cover border-2 border-media-control bg-media"
     />
   );
 }
@@ -85,7 +84,7 @@ export default function CallView() {
   if (!call && error) {
     return (
       <div className="fixed inset-x-0 top-3 z-50 flex justify-center pointer-events-none">
-        <div className="rounded-xl px-4 py-2 text-sm text-white shadow-lg pointer-events-auto" style={{ backgroundColor: '#FF453A' }}>
+        <div className="rounded-md px-4 py-2 text-small bg-danger text-on-danger shadow-floating pointer-events-auto">
           {error}
         </div>
       </div>
@@ -100,8 +99,7 @@ export default function CallView() {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex flex-col items-center justify-between px-6 py-10"
-      style={{ backgroundColor: 'rgba(0,0,0,0.95)', color: 'white' }}
+      className="fixed inset-0 z-40 flex flex-col items-center justify-between px-6 py-10 bg-media text-on-media"
     >
       {isVideoActive && remotes.length > 0 ? (
         <div
@@ -119,18 +117,18 @@ export default function CallView() {
       <LocalPreview active={isVideoActive && call.videoEnabled} />
 
       <div className="text-center mt-12 space-y-2 z-10">
-        <div className="text-sm uppercase tracking-widest opacity-70">
+        <div className="text-small opacity-80">
           {call.state === 'incoming' && (call.isVideoCall ? 'Incoming video call' : 'Incoming voice call')}
           {call.state === 'outgoing' && 'Calling…'}
           {call.state === 'active' && (call.isVideoCall ? 'Video call' : 'Voice call')}
           {call.state === 'ending' && 'Ending…'}
         </div>
-        <div className="text-3xl font-semibold drop-shadow">{call.remoteDisplayName || 'Peer'}</div>
+        <div className="text-title font-semibold drop-shadow">{call.remoteDisplayName || 'Peer'}</div>
         {call.state === 'active' && (
-          <div className="text-base opacity-80 font-mono">{formatDuration(elapsed)}</div>
+          <div className="text-body opacity-80 font-mono">{formatDuration(elapsed)}</div>
         )}
         {call.remotePeerIDs.length > 1 && (
-          <div className="text-xs opacity-60">{call.remotePeerIDs.length} participants</div>
+          <div className="text-caption opacity-60">{call.remotePeerIDs.length} participants</div>
         )}
       </div>
 
@@ -140,8 +138,7 @@ export default function CallView() {
             <button
               type="button"
               onClick={() => transport.rejectCall()}
-              className="rounded-full p-5 shadow-lg"
-              style={{ backgroundColor: '#FF453A' }}
+              className="rounded-full p-5 bg-danger text-on-danger"
               aria-label="Decline call"
             >
               <PhoneOff className="h-6 w-6" />
@@ -149,8 +146,7 @@ export default function CallView() {
             <button
               type="button"
               onClick={() => transport.acceptCall()}
-              className="rounded-full p-5 shadow-lg"
-              style={{ backgroundColor: '#30D158' }}
+              className="rounded-full p-5 bg-accent text-on-accent"
               aria-label="Accept call"
             >
               <Phone className="h-6 w-6" />
@@ -163,8 +159,7 @@ export default function CallView() {
             <button
               type="button"
               onClick={() => transport.toggleMute(!call.audioMuted)}
-              className="rounded-full p-4"
-              style={{ backgroundColor: call.audioMuted ? '#FF9F0A' : 'rgba(255,255,255,0.15)' }}
+              className={`rounded-full p-4 ${call.audioMuted ? 'bg-accent text-on-accent' : 'bg-media-control'}`}
               aria-label={call.audioMuted ? 'Unmute microphone' : 'Mute microphone'}
               disabled={call.state !== 'active'}
             >
@@ -174,8 +169,7 @@ export default function CallView() {
               <button
                 type="button"
                 onClick={() => transport.toggleCamera(!call.videoEnabled)}
-                className="rounded-full p-4"
-                style={{ backgroundColor: call.videoEnabled ? 'rgba(255,255,255,0.15)' : '#FF9F0A' }}
+                className={`rounded-full p-4 ${call.videoEnabled ? 'bg-media-control' : 'bg-accent text-on-accent'}`}
                 aria-label={call.videoEnabled ? 'Stop camera' : 'Start camera'}
                 disabled={call.state !== 'active'}
               >
@@ -186,8 +180,7 @@ export default function CallView() {
               <button
                 type="button"
                 onClick={() => transport.cycleLocalVideoRotation()}
-                className="rounded-full p-4"
-                style={{ backgroundColor: 'rgba(255,255,255,0.15)' }}
+                className="rounded-full p-4 bg-media-control"
                 aria-label="Rotate camera frame"
                 title="Tap to rotate the outgoing video by 90° if peers see it sideways"
               >
@@ -197,8 +190,7 @@ export default function CallView() {
             <button
               type="button"
               onClick={() => transport.hangup()}
-              className="rounded-full p-5 shadow-lg"
-              style={{ backgroundColor: '#FF453A' }}
+              className="rounded-full p-5 bg-danger text-on-danger"
               aria-label="Hang up"
             >
               <PhoneOff className="h-6 w-6" />
@@ -208,7 +200,7 @@ export default function CallView() {
       </div>
 
       {error && (
-        <div className="rounded-xl px-4 py-2 text-sm text-white z-10" style={{ backgroundColor: '#FF453A' }}>
+        <div className="rounded-md px-4 py-2 text-small bg-danger text-on-danger z-10">
           {error}
         </div>
       )}

@@ -6,14 +6,14 @@ import { usePoolStore } from '../../stores/pool.ts';
 import { transport } from '../../transport/websocket.ts';
 import { appleTimestamp } from '../../utils/time.ts';
 import type { ChainReactionAction, ChainReactionState, ChainReactionCell, GameControlPayload } from '../../protocol/messages.ts';
-import PeerAvatar from '../../components/PeerAvatar.tsx';
+import Avatar from '../../components/Avatar.tsx';
 
 // Match iOS: 6x6 grid
 const ROWS = 6;
 const COLS = 6;
 
 // Match iOS ChainPlayer.color: [.blue, .red, .green, .orange, .purple, .cyan]
-const CHAIN_PLAYER_COLORS = ['#007AFF', '#FF3B30', '#34C759', '#FF9500', '#AF52DE', '#32ADE6'];
+const CHAIN_PLAYER_COLORS = ['var(--orb-1)', 'var(--orb-0)', 'var(--orb-2)', 'var(--orb-3)', 'var(--orb-4)', 'var(--orb-5)'];
 
 function createInitialChainReactionState(sessionID: string): ChainReactionState {
   const cells: ChainReactionCell[] = [];
@@ -224,39 +224,39 @@ function ChainReaction({ onBack }: ChainReactionProps) {
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Top bar */}
-      <div className="flex items-center gap-3 px-4 py-3 backdrop-blur-sm" style={{ borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)', backgroundColor: 'var(--bg-surface)' }}>
-        <button type="button" onClick={onBack} className="transition-colors" style={{ color: 'var(--text-secondary)' }}>
+      <div className="flex min-h-header shrink-0 items-center gap-3 border-b border-separator bg-background-secondary px-4">
+        <button type="button" aria-label="Back" onClick={onBack} className="flex size-target items-center justify-center text-secondary">
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <span className="text-lg">💥</span>
-        <span className="text-sm font-medium flex-1" style={{ color: 'var(--text-primary)' }}>Chain Reaction</span>
-        <button type="button" onClick={handleQuit} className="text-red-400 hover:text-red-300 transition-colors flex items-center gap-1 text-xs">
+        <span className="text-heading">💥</span>
+        <span className="text-small font-medium flex-1 text-primary">Chain Reaction</span>
+        <button type="button" onClick={handleQuit} className="flex min-h-target items-center gap-1 text-small text-danger">
           <LogOut className="h-3.5 w-3.5" /> Leave
         </button>
       </div>
 
-      <div className="flex-1 flex flex-col items-center justify-center p-3 sm:p-4 space-y-3 sm:space-y-4 overflow-y-auto min-h-0">
+      <div className="flex-1 flex flex-col items-center justify-center p-3 md:p-4 space-y-3 md:space-y-4 overflow-y-auto min-h-0">
         {/* Turn indicator */}
         <div className="flex items-center gap-3 flex-wrap justify-center">
           {session?.players.map((player) => {
             const peer = peers.find((p) => p.peerId === player.id);
             const isCurrentTurn = gameState.currentPlayerIndex === player.playerIndex;
-            const color = CHAIN_PLAYER_COLORS[player.playerIndex] ?? '#fff';
+            const color = CHAIN_PLAYER_COLORS[player.playerIndex] ?? 'var(--orb-none)';
             const isLocal = player.id === localPeerId;
 
             return (
               <div
                 key={player.id}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${isCurrentTurn ? 'ring-2' : 'opacity-50'}`}
-                style={{ outlineColor: isCurrentTurn ? color : undefined, backgroundColor: isCurrentTurn ? 'var(--bg-tertiary)' : undefined }}
+                style={{ outlineColor: isCurrentTurn ? color : undefined, backgroundColor: isCurrentTurn ? 'var(--surface-secondary)' : undefined }}
               >
-                <PeerAvatar
+                <Avatar
                   emoji={peer?.avatarEmoji ?? player.profile?.avatarEmoji ?? '😀'}
                   colorIndex={peer?.avatarColorIndex ?? player.profile?.avatarColorIndex ?? 0}
                   size="sm"
                 />
                 <div>
-                  <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                  <p className="text-caption font-medium text-primary">
                     {isLocal ? userProfile.displayName : (peer?.displayName ?? player.name)}
                   </p>
                   <div className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
@@ -267,8 +267,8 @@ function ChainReaction({ onBack }: ChainReactionProps) {
         </div>
 
         {/* Board */}
-        <div className="bg-slate-800 rounded-xl p-1 sm:p-1.5 w-full max-w-[min(100%,22rem)]">
-          <div className="grid gap-[3px] sm:gap-1" style={{ gridTemplateColumns: `repeat(${COLS}, 1fr)` }}>
+        <div className="bg-surface-secondary rounded-md p-1 md:p-1.5 w-full max-w-[min(100%,22rem)]">
+          <div className="grid gap-[3px] md:gap-1" style={{ gridTemplateColumns: `repeat(${COLS}, 1fr)` }}>
             {Array.from({ length: ROWS * COLS }, (_, idx) => {
               const r = Math.floor(idx / COLS);
               const c = idx % COLS;
@@ -277,7 +277,7 @@ function ChainReaction({ onBack }: ChainReactionProps) {
               const capacity = getCellCapacity(cellId);
               const canClick = isMyTurn && !gameState.gameOver && cell && (cell.ownerIndex === null || cell.ownerIndex === localPlayerIndex);
               const ownerColor = cell?.ownerIndex !== null && cell?.ownerIndex !== undefined
-                ? (CHAIN_PLAYER_COLORS[cell.ownerIndex] ?? '#fff')
+                ? (CHAIN_PLAYER_COLORS[cell.ownerIndex] ?? 'var(--orb-none)')
                 : 'transparent';
               const isNearCapacity = cell && cell.orbs >= capacity - 1 && cell.orbs > 0;
 
@@ -288,9 +288,9 @@ function ChainReaction({ onBack }: ChainReactionProps) {
                   onClick={() => handleCellClick(cellId)}
                   disabled={!canClick}
                   className={`aspect-square rounded-lg relative transition-all ${
-                    canClick ? 'hover:bg-slate-600 cursor-pointer' : 'cursor-default'
+                    canClick ? 'hover:brightness-125 cursor-pointer' : 'cursor-default'
                   } ${isNearCapacity ? 'animate-pulse' : ''}`}
-                  style={{ backgroundColor: cell?.orbs ? `${ownerColor}15` : 'rgba(51,65,85,0.5)', border: `1px solid ${cell?.orbs ? `${ownerColor}30` : 'rgba(51,65,85,0.3)'}` }}
+                  style={{ backgroundColor: cell?.orbs ? `color-mix(in srgb, ${ownerColor} 12%, transparent)` : 'var(--surface)', border: `1px solid ${cell?.orbs ? `color-mix(in srgb, ${ownerColor} 40%, transparent)` : 'var(--border)'}` }}
                 >
                   {cell && renderOrbs(cell.orbs, ownerColor)}
                 </button>
@@ -301,24 +301,24 @@ function ChainReaction({ onBack }: ChainReactionProps) {
 
         {/* Status */}
         {!gameState.gameOver && currentPlayer && (
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-small text-secondary">
             {currentPlayer.id === localPeerId ? 'Your turn' : `${currentPlayer.name}'s turn`}
           </p>
         )}
 
         {/* Game over */}
         {gameState.gameOver && (
-          <div className="glass-card p-5 text-center space-y-3 animate-slide-up">
-            <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+          <div className="rounded-lg border border-border bg-surface p-5 text-center space-y-3 animate-appear">
+            <h3 className="text-heading font-bold text-primary">
               {winner
                 ? winner.id === localPeerId ? 'You won! 🎉' : `${winner.name} wins!`
                 : 'Game Over!'}
             </h3>
             <div className="flex gap-3 justify-center">
-              <button type="button" onClick={handleRematch} className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors">
+              <button type="button" onClick={handleRematch} className="flex min-h-target items-center gap-1.5 rounded-md bg-accent px-4 text-body font-semibold text-on-accent">
                 <RotateCcw className="h-4 w-4" /> Rematch
               </button>
-              <button type="button" onClick={handleQuit} className="px-4 py-2 text-sm rounded-lg transition-colors" style={{ borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-secondary)' }}>
+              <button type="button" onClick={handleQuit} className="min-h-target rounded-md border border-border bg-surface-secondary px-4 text-body font-semibold text-primary">
                 Back to Lobby
               </button>
             </div>

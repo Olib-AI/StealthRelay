@@ -1,408 +1,304 @@
-import { useRef, useEffect, useCallback, useState } from 'react';
-import { ArrowLeft, Lock, Users, User, MessageSquare } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronLeft } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { openConversation, useChatStore } from '../stores/chat.ts';
 import type { ChatMessage } from '../stores/chat.ts';
 import { useConnectionStore } from '../stores/connection.ts';
 import { usePoolStore } from '../stores/pool.ts';
 import { transport } from '../transport/websocket.ts';
-
 import { appleTimestamp } from '../utils/time.ts';
 import type { EncryptedChatMessage } from '../protocol/messages.ts';
-import MessageBubble from '../components/MessageBubble.tsx';
-import ErrorBoundary from '../components/ErrorBoundary.tsx';
-import { shownName } from '../protocol/peer-names.ts';
-import PeerSecurityCode from '../components/PeerSecurityCode.tsx';
+import { usePeople, usePoolSummary } from '../hooks/usePool.ts';
+import { useWindow } from '../desktop/window-context.ts';
+import { useDeliveryStore, type Recipient } from '../view-model/delivery.ts';
+import { protectionOf } from '../view-model/pool.ts';
+import { messageTime } from '../view-model/transcript.ts';
+import Avatar from '../components/Avatar.tsx';
 import ChatInput from '../components/ChatInput.tsx';
-import PeerAvatar from '../components/PeerAvatar.tsx';
+import { ConversationSidebar, PrivateChats } from '../components/Conversations.tsx';
+import { SecurityCodeButton, SecurityCodeDialog } from '../components/PeerSecurityCode.tsx';
+import { MessageActions } from '../components/Reactions.tsx';
+import Transcript from '../components/Transcript.tsx';
+import { StatusDot } from '../ui/Badge.tsx';
+import { Button } from '../ui/Button.tsx';
+import { cx } from '../ui/cx.ts';
+import { Notice } from '../ui/Notice.tsx';
+import { Segments } from '../ui/Segments.tsx';
+import { SplitView } from '../ui/SplitView.tsx';
+import { Fact, StateView } from '../ui/StateView.tsx';
+import { ChatsIcon, InfoIcon, LockIcon, PeopleIcon, PersonIcon, PoolIcon, ShieldAlertIcon, ShieldIcon } from '../ui/icons.tsx';
 
-interface ChatViewProps {
-  onBack: () => void;
-}
+const NO_MESSAGES: ChatMessage[] = [];
 
-function ChatView({ onBack }: ChatViewProps) {
-  const currentView = useChatStore((s) => s.currentView);
-  const setCurrentView = useChatStore((s) => s.setCurrentView);
-  const groupMessages = useChatStore((s) => s.groupMessages);
-  const privateMessages = useChatStore((s) => s.privateMessages);
-  const selectedPrivatePeerId = useChatStore((s) => s.selectedPrivatePeerId);
-  const setSelectedPrivatePeerId = useChatStore((s) => s.setSelectedPrivatePeerId);
-  const unreadPrivate = useChatStore((s) => s.unreadPrivate);
-  const unreadGroup = useChatStore((s) => s.unreadGroup);
+type Content = Pick<EncryptedChatMessage, 'contentType' | 'text' | 'voiceData' | 'voiceDuration' | 'imageData' | 'pollData' | 'replyTo'>;
+
+/** A private chat or the group's: what was said, and the field for what comes next. */
+function Conversation({ peerId }: { peerId: string | null }) {
+  const isGroup = peerId === null;
+  const messages = useChatStore((s) => (peerId === null ? s.groupMessages : s.privateMessages[peerId])) ?? NO_MESSAGES;
   const markGroupRead = useChatStore((s) => s.markGroupRead);
   const markPrivateRead = useChatStore((s) => s.markPrivateRead);
-  const peerSymmetricKeys = useChatStore((s) => s.peerSymmetricKeys);
+  const setDraft = useChatStore((s) => s.setDraft);
+  const hasKey = useChatStore((s) => peerId !== null && s.peerSymmetricKeys[peerId] !== undefined);
+  const lastKeyAt = useDeliveryStore((s) => (peerId === null ? 0 : (s.lastKeyAt[peerId] ?? 0)));
+  const conversation = useChatStore(openConversation);
   const localPeerId = useConnectionStore((s) => s.localPeerId);
   const peers = usePoolStore((s) => s.peers);
   const userProfile = usePoolStore((s) => s.userProfile);
-  const conversation = useChatStore(openConversation);
-  const totalPrivateUnread = Object.values(unreadPrivate).reduce((sum, n) => sum + n, 0);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const [securityPeerId, setSecurityPeerId] = useState<string | null>(null);
+  const isReconnecting = useConnectionStore((s) => s.status === 'reconnecting');
+  const people = usePeople();
+  const [actionsFor, setActionsFor] = useState<ChatMessage | null>(null);
+  const person = people.find((candidate) => candidate.peerId === peerId);
+  const isHere = person?.isHere ?? false;
+  const recipient = useMemo((): Recipient | null => (isGroup ? null : { isHere, hasKey, lastKeyAt }), [isGroup, isHere, hasKey, lastKeyAt]);
+  const newestId = messages.at(-1)?.id;
 
-  const currentMessages: ChatMessage[] =
-    currentView === 'group'
-      ? groupMessages
-      : selectedPrivatePeerId
-        ? (privateMessages[selectedPrivatePeerId] ?? [])
-        : [];
-
+  // The newest message's ID, not a count: a long chat stops growing at its cap.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [currentMessages.length]);
+    if (peerId === null) markGroupRead();
+    else markPrivateRead(peerId);
+  }, [peerId, newestId, markGroupRead, markPrivateRead]);
 
-  useEffect(() => {
-    if (currentView === 'group') {
-      markGroupRead();
-    } else if (selectedPrivatePeerId) {
-      markPrivateRead(selectedPrivatePeerId);
-    }
-  }, [currentView, selectedPrivatePeerId, markGroupRead, markPrivateRead, currentMessages.length]);
-
-  const handleSendMessage = useCallback(async (text: string, replyTo?: { messageID: string; senderName: string; previewText: string }) => {
+  const send = useCallback((content: Content) => {
     if (!localPeerId) return;
-
-    const timestamp = appleTimestamp();
-
-    const chatMessage: EncryptedChatMessage = {
+    const message = {
+      ...content,
       id: uuidv4(),
       senderID: localPeerId,
       senderName: userProfile.displayName,
-      contentType: 'text',
-      timestamp,
-      text,
-      reactions: {},
-      replyTo,
-      mentions: [],
-      senderAvatarEmoji: userProfile.avatarEmoji,
-      senderAvatarColorIndex: userProfile.avatarColorIndex,
-    };
-
-    if (currentView === 'group') {
-      // Try to encrypt for each peer, but send as group message
-      // For group chat, we send the plaintext version (E2E is per-peer)
-      transport.sendChatMessage(chatMessage, null);
-
-      // Add to local store immediately
-      const localMsg: ChatMessage = {
-        id: chatMessage.id,
-        senderID: localPeerId,
-        senderName: userProfile.displayName,
-        contentType: 'text',
-        timestamp: Date.now(),
-        text,
-        reactions: {},
-        replyTo,
-        mentions: [],
-        senderAvatarEmoji: userProfile.avatarEmoji,
-        senderAvatarColorIndex: userProfile.avatarColorIndex,
-        isEncrypted: false,
-        isPrivate: false,
-      };
-      useChatStore.getState().addGroupMessage(localMsg);
-    } else if (selectedPrivatePeerId) {
-      // Private message: sendChatMessage handles encryption at the transport layer
-      transport.sendChatMessage(chatMessage, [selectedPrivatePeerId]);
-
-      const localMsg: ChatMessage = {
-        id: chatMessage.id,
-        senderID: localPeerId,
-        senderName: userProfile.displayName,
-        contentType: 'text',
-        timestamp: Date.now(),
-        text,
-        reactions: {},
-        replyTo,
-        mentions: [],
-        senderAvatarEmoji: userProfile.avatarEmoji,
-        senderAvatarColorIndex: userProfile.avatarColorIndex,
-        isEncrypted: !!peerSymmetricKeys[selectedPrivatePeerId],
-        isPrivate: true,
-      };
-      useChatStore.getState().addPrivateMessage(selectedPrivatePeerId, localMsg);
-    }
-  }, [localPeerId, userProfile, currentView, selectedPrivatePeerId, peerSymmetricKeys]);
-
-  const handleSendVoice = useCallback(async (voiceData: string, voiceDuration: number) => {
-    if (!localPeerId) return;
-
-    const chatMessage: EncryptedChatMessage = {
-      id: uuidv4(),
-      senderID: localPeerId,
-      senderName: userProfile.displayName,
-      contentType: 'voice',
-      timestamp: appleTimestamp(),
-      voiceData,
-      voiceDuration,
       reactions: {},
       mentions: [],
       senderAvatarEmoji: userProfile.avatarEmoji,
       senderAvatarColorIndex: userProfile.avatarColorIndex,
     };
-
-    const targets = currentView === 'group' ? null : selectedPrivatePeerId ? [selectedPrivatePeerId] : null;
-    transport.sendChatMessage(chatMessage, targets);
-
-    const localMsg: ChatMessage = {
-      id: chatMessage.id,
-      senderID: localPeerId,
-      senderName: userProfile.displayName,
-      contentType: 'voice',
+    // The transport encrypts it for each peer, in either kind of chat.
+    transport.sendChatMessage({ ...message, timestamp: appleTimestamp() }, peerId === null ? null : [peerId]);
+    const store = useChatStore.getState();
+    const local: ChatMessage = {
+      ...message,
       timestamp: Date.now(),
-      voiceData,
-      voiceDuration,
-      reactions: {},
-      mentions: [],
-      senderAvatarEmoji: userProfile.avatarEmoji,
-      senderAvatarColorIndex: userProfile.avatarColorIndex,
-      isEncrypted: currentView === 'private' && selectedPrivatePeerId ? !!peerSymmetricKeys[selectedPrivatePeerId] : false,
-      isPrivate: currentView === 'private',
+      isEncrypted: peerId !== null && store.peerSymmetricKeys[peerId] !== undefined,
+      isPrivate: peerId !== null,
     };
+    if (peerId === null) store.addGroupMessage(local);
+    else store.addPrivateMessage(peerId, local);
+  }, [localPeerId, userProfile, peerId]);
 
-    if (currentView === 'group') {
-      useChatStore.getState().addGroupMessage(localMsg);
-    } else if (selectedPrivatePeerId) {
-      useChatStore.getState().addPrivateMessage(selectedPrivatePeerId, localMsg);
-    }
-  }, [localPeerId, userProfile, currentView, selectedPrivatePeerId, peerSymmetricKeys]);
+  const handleReply = useCallback((message: ChatMessage) => setDraft(conversation, { replyingTo: message }), [conversation, setDraft]);
 
-  const handleSendImage = useCallback(async (imageData: string, caption?: string) => {
+  const handleReact = useCallback((message: ChatMessage, emoji: string) => {
     if (!localPeerId) return;
+    const isAdding = !(message.reactions[emoji] ?? []).includes(localPeerId);
+    useChatStore.getState().addReaction(message.id, emoji, localPeerId, peerId === null, peerId ?? undefined);
+    transport.sendReaction(message.id, emoji, localPeerId, isAdding, peerId === null ? null : [peerId]);
+  }, [localPeerId, peerId]);
 
-    const chatMessage: EncryptedChatMessage = {
-      id: uuidv4(),
-      senderID: localPeerId,
-      senderName: userProfile.displayName,
-      contentType: 'image',
-      timestamp: appleTimestamp(),
-      imageData,
-      text: caption,
-      reactions: {},
-      mentions: [],
-      senderAvatarEmoji: userProfile.avatarEmoji,
-      senderAvatarColorIndex: userProfile.avatarColorIndex,
-    };
-
-    const targets = currentView === 'group' ? null : selectedPrivatePeerId ? [selectedPrivatePeerId] : null;
-    transport.sendChatMessage(chatMessage, targets);
-
-    const localMsg: ChatMessage = {
-      id: chatMessage.id,
-      senderID: localPeerId,
-      senderName: userProfile.displayName,
-      contentType: 'image',
-      timestamp: Date.now(),
-      imageData,
-      text: caption,
-      reactions: {},
-      mentions: [],
-      senderAvatarEmoji: userProfile.avatarEmoji,
-      senderAvatarColorIndex: userProfile.avatarColorIndex,
-      isEncrypted: currentView === 'private' && selectedPrivatePeerId ? !!peerSymmetricKeys[selectedPrivatePeerId] : false,
-      isPrivate: currentView === 'private',
-    };
-
-    if (currentView === 'group') {
-      useChatStore.getState().addGroupMessage(localMsg);
-    } else if (selectedPrivatePeerId) {
-      useChatStore.getState().addPrivateMessage(selectedPrivatePeerId, localMsg);
-    }
-  }, [localPeerId, userProfile, currentView, selectedPrivatePeerId, peerSymmetricKeys]);
-
-  const handleSendPoll = useCallback((question: string, options: string[], allowVoteChange: boolean) => {
+  const handleVote = useCallback((message: ChatMessage, option: string) => {
     if (!localPeerId) return;
-
-    const chatMessage: EncryptedChatMessage = {
-      id: uuidv4(),
-      senderID: localPeerId,
-      senderName: userProfile.displayName,
-      contentType: 'poll',
-      timestamp: appleTimestamp(),
-      pollData: { question, options, votes: {}, allowVoteChange },
-      reactions: {},
-      mentions: [],
-      senderAvatarEmoji: userProfile.avatarEmoji,
-      senderAvatarColorIndex: userProfile.avatarColorIndex,
-    };
-
-    transport.sendChatMessage(chatMessage, currentView === 'group' ? null : selectedPrivatePeerId ? [selectedPrivatePeerId] : null);
-
-    const localMsg: ChatMessage = {
-      id: chatMessage.id,
-      senderID: localPeerId,
-      senderName: userProfile.displayName,
-      contentType: 'poll',
-      timestamp: Date.now(),
-      pollData: { question, options, votes: {}, allowVoteChange },
-      reactions: {},
-      mentions: [],
-      senderAvatarEmoji: userProfile.avatarEmoji,
-      senderAvatarColorIndex: userProfile.avatarColorIndex,
-      isEncrypted: false,
-      isPrivate: currentView === 'private',
-    };
-
-    if (currentView === 'group') {
-      useChatStore.getState().addGroupMessage(localMsg);
-    } else if (selectedPrivatePeerId) {
-      useChatStore.getState().addPrivateMessage(selectedPrivatePeerId, localMsg);
-    }
-  }, [localPeerId, userProfile, currentView, selectedPrivatePeerId]);
-
-  const otherPeers = peers.filter((p) => p.peerId !== localPeerId);
+    useChatStore.getState().updatePollVote(message.id, option, localPeerId, peerId === null, peerId ?? undefined);
+    transport.sendPollVote(message.id, option, localPeerId, peerId === null ? null : [peerId]);
+  }, [localPeerId, peerId]);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
-      {/* Top bar */}
-      <div className="flex items-center gap-3 px-4 py-3" style={{ borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)', backgroundColor: 'var(--bg-surface)' }}>
-        <button type="button" onClick={onBack} className="text-[#007AFF] transition-colors">
-          <ArrowLeft className="h-5 w-5" />
-        </button>
+    <>
+      <Transcript
+        key={conversation}
+        messages={messages}
+        peers={peers}
+        localPeerId={localPeerId}
+        recipient={recipient}
+        onReply={handleReply}
+        onReact={handleReact}
+        onVote={handleVote}
+        onActions={setActionsFor}
+      />
 
-        <div className="flex-1 min-w-0 flex items-center gap-2">
-          {currentView === 'group' ? (
-            <>
-              <Users className="h-4 w-4 text-[#007AFF] shrink-0" />
-              <span className="text-[17px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>Group Chat</span>
-            </>
-          ) : selectedPrivatePeerId ? (
-            (() => {
-              const peer = peers.find((p) => p.peerId === selectedPrivatePeerId);
-              return peer ? (
-                <>
-                  <PeerAvatar emoji={peer.avatarEmoji} colorIndex={peer.avatarColorIndex} size="sm" />
-                  <span className="text-[17px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>{shownName(peer)}</span>
-                  {peerSymmetricKeys[selectedPrivatePeerId] && (
-                    <button
-                      type="button"
-                      aria-label={`Security code with ${shownName(peer)}`}
-                      title="Security code"
-                      onClick={() => setSecurityPeerId(peer.peerId)}
-                      className="p-1.5 -m-1 rounded-full hover:bg-[rgba(48,209,88,0.12)] shrink-0"
-                    >
-                      <Lock className="h-3.5 w-3.5 text-[#30D158]" />
-                    </button>
-                  )}
-                </>
-              ) : (
-                <span className="text-[17px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>Private Chat</span>
-              );
-            })()
-          ) : (
-            <>
-              <User className="h-4 w-4 text-[#BF5AF2] shrink-0" />
-              <span className="text-[17px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>Private Messages</span>
-            </>
-          )}
+      {!isGroup && !isHere ? (
+        <div className="shrink-0 border-t border-separator">
+          <Notice isBar tone="neutral" icon={InfoIcon} role="status">This person left the pool. Private messages can't wait for them: you can write again when they are back.</Notice>
         </div>
-
-      </div>
-
-      {/* Tabs */}
-      <div className="flex px-2 py-1.5 gap-1" style={{ backgroundColor: 'var(--bg-surface)' }}>
-        <button
-          type="button"
-          onClick={() => { setCurrentView('group'); setSelectedPrivatePeerId(null); }}
-          className={`flex-1 py-2 text-[13px] font-medium rounded-lg transition-colors relative ${currentView === 'group' ? 'bg-[rgba(0,122,255,0.1)] text-[#007AFF]' : ''}`}
-          style={currentView !== 'group' ? { color: 'var(--text-secondary)' } : undefined}
-        >
-          Group Chat
-          {currentView !== 'group' && unreadGroup > 0 && (
-            <span className="absolute top-1 right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF453A] text-white text-[11px] font-bold flex items-center justify-center">
-              {unreadGroup > 99 ? '99+' : unreadGroup}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setCurrentView('private')}
-          className={`flex-1 py-2 text-[13px] font-medium rounded-lg transition-colors relative ${currentView === 'private' ? 'bg-[rgba(0,122,255,0.1)] text-[#007AFF]' : ''}`}
-          style={currentView !== 'private' ? { color: 'var(--text-secondary)' } : undefined}
-        >
-          Private Messages
-          {currentView !== 'private' && totalPrivateUnread > 0 && (
-            <span className="absolute top-1 right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF453A] text-white text-[11px] font-bold flex items-center justify-center">
-              {totalPrivateUnread > 99 ? '99+' : totalPrivateUnread}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {/* Private peer list (when no peer selected) */}
-      {currentView === 'private' && !selectedPrivatePeerId && (
-        <div className="flex-1 overflow-y-auto" style={{ backgroundColor: 'var(--bg-page)' }}>
-          {otherPeers.length === 0 && (
-            <div className="flex flex-col items-center justify-center h-full" style={{ color: 'var(--text-tertiary)' }}>
-              <User className="h-8 w-8 mb-2 opacity-50" />
-              <p className="text-[15px]">No peers to message</p>
-            </div>
-          )}
-          {otherPeers.map((peer, index) => {
-            const unread = unreadPrivate[peer.peerId] ?? 0;
-            const lastMsg = privateMessages[peer.peerId]?.slice(-1)[0];
-            return (
-              <button
-                key={peer.peerId}
-                type="button"
-                onClick={() => setSelectedPrivatePeerId(peer.peerId)}
-                className="w-full flex items-center gap-3 px-4 py-2.5 transition-colors"
-                style={index < otherPeers.length - 1 ? { borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' } : undefined}
-              >
-                <PeerAvatar emoji={peer.avatarEmoji} colorIndex={peer.avatarColorIndex} size="sm" />
-                <div className="flex-1 min-w-0 text-left">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[15px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>{shownName(peer)}</span>
-                    {unread > 0 && (
-                      <span className="h-5 min-w-5 px-1.5 rounded-full bg-[#FF453A] text-white text-[10px] font-bold flex items-center justify-center">
-                        {unread}
-                      </span>
-                    )}
-                  </div>
-                  {lastMsg && (
-                    <p className="text-[12px] truncate mt-0.5" style={{ color: 'var(--text-tertiary)' }}>{lastMsg.text ?? '...'}</p>
-                  )}
-                </div>
-                {peerSymmetricKeys[peer.peerId] && (
-                  <Lock className="h-3 w-3 text-[#30D158] shrink-0" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Messages area */}
-      {(currentView === 'group' || (currentView === 'private' && selectedPrivatePeerId)) && (
+      ) : (
         <>
-          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3" style={{ backgroundColor: 'var(--bg-page)' }}>
-            {currentMessages.length === 0 && (
-              <div className="flex flex-col items-center justify-center h-full" style={{ color: 'var(--text-tertiary)' }}>
-                <MessageSquare className="h-8 w-8 mb-2 opacity-50" />
-                <p className="text-[15px]">No messages yet</p>
-                <p className="text-[12px] mt-1">Start the conversation</p>
-              </div>
-            )}
-            {currentMessages.map((msg) => (
-              <ErrorBoundary key={msg.id} fallback={<p className="text-[12px] text-center py-1" style={{ color: 'var(--text-tertiary)' }}>This message couldn't be shown.</p>}>
-                <MessageBubble message={msg} isGroup={currentView === 'group'} />
-              </ErrorBoundary>
-            ))}
-            <div ref={messagesEndRef} />
-          </div>
-
+          {!isGroup && !hasKey && !isReconnecting && (
+            <Notice isBar tone="warning" icon={LockIcon} role="status">Setting up encryption. Your messages go out as soon as it is ready.</Notice>
+          )}
           <ChatInput
             key={conversation}
             conversation={conversation}
-            onSendMessage={handleSendMessage}
-            onSendPoll={handleSendPoll}
-            onSendVoice={handleSendVoice}
-            onSendImage={handleSendImage}
+            people={isGroup ? people : []}
+            onSendMessage={(text, replyTo) => send({ contentType: 'text', text, replyTo })}
+            onSendPoll={(question, options, allowVoteChange) => send({ contentType: 'poll', pollData: { question, options, votes: {}, allowVoteChange } })}
+            onSendVoice={(voiceData, voiceDuration) => send({ contentType: 'voice', voiceData, voiceDuration })}
+            onSendImage={(imageData, text) => send({ contentType: 'image', imageData, text })}
           />
         </>
       )}
-      {securityPeerId && <PeerSecurityCode peerId={securityPeerId} onClose={() => setSecurityPeerId(null)} />}
-    </div>
+
+      {actionsFor && (
+        <MessageActions
+          title={`${actionsFor.senderID === localPeerId ? 'You' : actionsFor.senderName}, ${messageTime(actionsFor.timestamp)}`}
+          message={actionsFor}
+          onReact={(emoji) => handleReact(actionsFor, emoji)}
+          onReply={() => handleReply(actionsFor)}
+          onClose={() => setActionsFor(null)}
+        />
+      )}
+    </>
   );
 }
 
-export default ChatView;
+/** Up to three of the people here, one over the other. */
+function Faces() {
+  const { avatarEmoji, avatarColorIndex } = usePoolStore((s) => s.userProfile);
+  // Oneself first, as in the app, so that these are as many as the number beside them.
+  const here = [{ peerId: '', avatarEmoji, avatarColorIndex }, ...usePeople().filter((person) => person.isHere)];
+  return (
+    <span aria-hidden className="flex">
+      {here.slice(0, 3).map((person) => (
+        <span key={person.peerId} className="-ml-1.5 rounded-full border-[1.5px] border-surface">
+          <Avatar emoji={person.avatarEmoji} colorIndex={person.avatarColorIndex} size="xs" />
+        </span>
+      ))}
+      {here.length > 3 && (
+        <span className="-ml-1.5 flex h-[25px] min-w-[25px] items-center justify-center rounded-full border-[1.5px] border-surface bg-surface-elevated px-1 text-[10px] font-semibold text-secondary">
+          +{here.length - 3}
+        </span>
+      )}
+    </span>
+  );
+}
+
+const PROTECTION_TEXT = { success: 'text-success', warning: 'text-warning', danger: 'text-danger' } as const;
+
+interface ChatViewProps {
+  onOpenGroup: () => void;
+  onOpenPerson: (peerId: string) => void;
+  onOpenPrivateChats: () => void;
+}
+
+/** Pool Chat while in a pool: with a sidebar on a large screen, with Group and Private on a small one. */
+export function ChatView({ onOpenGroup, onOpenPerson, onOpenPrivateChats }: ChatViewProps) {
+  const kind = useChatStore((s) => s.currentView);
+  const selectedPeerId = useChatStore((s) => s.selectedPrivatePeerId);
+  const unreadGroup = useChatStore((s) => s.unreadGroup);
+  const unreadPrivate = useChatStore((s) => Object.values(s.unreadPrivate).reduce((sum, count) => sum + count, 0));
+  const hasCode = useChatStore((s) => selectedPeerId !== null && s.peerSecurity[selectedPeerId] !== undefined);
+  const security = useConnectionStore((s) => s.security);
+  const pool = usePoolSummary();
+  const people = usePeople();
+  const { isWide } = useWindow();
+  const [showsCode, setShowsCode] = useState(false);
+  const peerId = kind === 'private' ? selectedPeerId : null;
+  const person = people.find((candidate) => candidate.peerId === peerId);
+  const name = person?.name ?? 'Private Chat';
+  const protection = protectionOf(security);
+
+  // A large screen has no list to go back to: private, with nobody chosen, is the group's chat.
+  const isNowhere = isWide && kind === 'private' && selectedPeerId === null;
+  useEffect(() => {
+    if (isNowhere) onOpenGroup();
+  }, [isNowhere, onOpenGroup]);
+
+  const presence = peerId === null || pool.isReconnecting ? pool.presence : person?.isHere ? 'Online' : 'Offline';
+  const presenceTone = pool.isReconnecting ? 'warning' : peerId === null || person?.isHere ? 'success' : 'neutral';
+  const code = hasCode && <SecurityCodeButton name={name} onClick={() => setShowsCode(true)} />;
+  const codeDialog = showsCode && peerId !== null && <SecurityCodeDialog peerId={peerId} name={name} onClose={() => setShowsCode(false)} />;
+
+  const protectionLabel = (
+    <span className={cx('flex shrink-0 items-center gap-1 px-1.5 text-caption font-medium whitespace-nowrap', PROTECTION_TEXT[protection.tone])}>
+      {protection.tone === 'success' ? <LockIcon aria-hidden className="size-3" /> : <ShieldAlertIcon aria-hidden className="size-3" />}
+      {protection.label}
+    </span>
+  );
+
+  if (isWide) {
+    return (
+      <SplitView
+        label="Conversations"
+        sidebar={(onChosen) => (
+          <ConversationSidebar openPeerId={peerId} onOpenGroup={() => { onChosen(); onOpenGroup(); }} onOpenPerson={(id) => { onChosen(); onOpenPerson(id); }} />
+        )}
+        leading={<span className="flex min-w-0 items-center gap-1.5 text-small text-secondary"><StatusDot tone={presenceTone} /><span className="truncate">{presence}</span></span>}
+        title={peerId === null ? (pool.name ?? 'Group Chat') : name}
+        trailing={peerId === null ? protectionLabel : code}
+      >
+        <Conversation key={peerId ?? 'group'} peerId={peerId} />
+        {codeDialog}
+      </SplitView>
+    );
+  }
+
+  if (peerId !== null) {
+    return (
+      <>
+        <div className="flex h-header shrink-0 items-center gap-2 border-b border-separator bg-surface pr-1">
+          <button type="button" aria-label="Back to private chats" onClick={onOpenPrivateChats} className="-mr-1 flex h-full w-11 shrink-0 items-center justify-center text-accent">
+            <ChevronLeft aria-hidden className="size-6" />
+          </button>
+          {person && <Avatar emoji={person.avatarEmoji} colorIndex={person.avatarColorIndex} size="sm" />}
+          <div className="min-w-0 flex-1">
+            <h3 className="truncate text-body leading-[19px] font-semibold">{name}</h3>
+            <p className="truncate text-caption text-secondary">{presence}</p>
+          </div>
+          {code}
+        </div>
+        <Conversation key={peerId} peerId={peerId} />
+        {codeDialog}
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="shrink-0 border-b border-separator bg-surface px-2 pb-1.5 short:flex short:flex-row-reverse short:pb-0">
+        <div className="flex min-h-9 items-center gap-2 px-1.5 text-small whitespace-nowrap text-secondary">
+          <StatusDot tone={pool.tone} />
+          <span className="truncate">{pool.label}</span>
+          {protectionLabel}
+          <span className="flex-1" />
+          <Faces />
+          {!pool.isReconnecting && pool.presence}
+        </div>
+        <Segments
+          label="Conversations"
+          options={[
+            { value: 'group', label: 'Group', icon: PeopleIcon, unread: kind === 'group' ? 0 : unreadGroup },
+            { value: 'private', label: 'Private', icon: PersonIcon, unread: unreadPrivate },
+          ]}
+          value={kind}
+          onChange={(next) => (next === 'group' ? onOpenGroup() : onOpenPrivateChats())}
+        />
+      </div>
+      {kind === 'group' ? <Conversation peerId={null} /> : <PrivateChats onOpenPerson={onOpenPerson} />}
+    </>
+  );
+}
+
+/** Pool Chat without a pool. */
+export function NoChatView({ onOpenPool }: { onOpenPool: () => void }) {
+  const pool = usePoolSummary();
+  const { isWide } = useWindow();
+  const state = <span className="flex min-w-0 items-center gap-1.5 text-small text-secondary"><StatusDot tone={isWide ? 'neutral' : 'warning'} /><span className="truncate">Not connected to pool</span></span>;
+  const content = (
+    <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto p-6">
+      <div className="my-auto">
+        <StateView icon={ChatsIcon} title={pool.label === 'Not Connected' ? pool.label : 'Not Connected Yet'} text="Join a Connection Pool to start chatting">
+          <Button icon={PoolIcon} onClick={onOpenPool}>Open Connection Pool</Button>
+        </StateView>
+      </div>
+      <Fact icon={ShieldIcon}>End-to-end encrypted</Fact>
+    </div>
+  );
+  if (!isWide) {
+    return (
+      <>
+        <div className="flex h-10 shrink-0 items-center border-b border-separator bg-surface px-(--pane-margin)">{state}</div>
+        {content}
+      </>
+    );
+  }
+  return (
+    <SplitView label="Conversations" leading={state} sidebar={() => <p className="p-4 text-center text-small text-tertiary">Conversations you have in a pool stay here.</p>}>
+      {content}
+    </SplitView>
+  );
+}

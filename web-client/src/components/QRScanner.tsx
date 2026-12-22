@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { X, Camera, FlashlightOff, Flashlight, RotateCcw } from 'lucide-react';
+import { Flashlight, FlashlightOff, SwitchCamera } from 'lucide-react';
+import { IconButton } from '../ui/Button.tsx';
+import { Dialog } from '../ui/Dialog.tsx';
+import { Notice } from '../ui/Notice.tsx';
+import { cx } from '../ui/cx.ts';
 
 interface QRScannerProps {
   onScan: (result: string) => void;
@@ -142,7 +146,7 @@ function QRScanner({ onScan, onClose }: QRScannerProps) {
           { facingMode: facing },
           {
             fps: 30,
-            // Intentionally NO qrbox — scan the entire frame so the user
+            // Intentionally NO qrbox: scan the entire frame so the user
             // doesn't have to align the code. html5-qrcode otherwise crops
             // to a tiny window and misses easy reads.
             disableFlip: false,
@@ -185,7 +189,7 @@ function QRScanner({ onScan, onClose }: QRScannerProps) {
         if (msg.includes('NotAllowedError') || msg.includes('denied')) {
           setError('Camera access denied. Allow camera access and reopen the scanner.');
         } else {
-          // Native path threw — try the library fallback.
+          // Native path threw: try the library fallback.
           await startHtml5();
         }
       }
@@ -219,73 +223,39 @@ function QRScanner({ onScan, onClose }: QRScannerProps) {
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}>
-      <div className="rounded-[20px] w-full max-w-sm p-4 space-y-3" style={{ backgroundColor: 'var(--bg-surface)' }}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-            <Camera className="h-5 w-5" />
-            <h3 className="text-[15px] font-semibold">Scan Invitation QR</h3>
-          </div>
-          <div className="flex items-center gap-1">
-            {torchSupported && (
-              <button
-                type="button"
-                onClick={() => void toggleTorch()}
-                title={torchOn ? 'Turn off flashlight' : 'Turn on flashlight'}
-                className="p-2 rounded-full"
-                style={{ color: torchOn ? '#FFD60A' : 'var(--text-secondary)' }}
-              >
-                {torchOn ? <Flashlight className="h-5 w-5" /> : <FlashlightOff className="h-5 w-5" />}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={flipCamera}
-              title="Flip camera"
-              className="p-2 rounded-full"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <RotateCcw className="h-5 w-5" />
-            </button>
-            <button type="button" onClick={onClose} className="p-2 rounded-full transition-colors" style={{ color: 'var(--text-secondary)' }}>
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-
-        <div ref={containerRef} className="relative rounded-xl overflow-hidden bg-black w-full" style={{ minHeight: 280, aspectRatio: '4/3' }}>
+    <Dialog
+      title="Scan Invite"
+      onClose={onClose}
+      headerActions={
+        <>
+          {torchSupported && (
+            <IconButton
+              icon={torchOn ? Flashlight : FlashlightOff}
+              label={torchOn ? 'Turn off flashlight' : 'Turn on flashlight'}
+              isActive={torchOn}
+              onClick={() => void toggleTorch()}
+            />
+          )}
+          <IconButton icon={SwitchCamera} label="Flip camera" onClick={flipCamera} />
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div ref={containerRef} className="relative aspect-square w-full overflow-hidden rounded-md bg-media md:aspect-4/3">
           {/* Always here: the scanner needs it before it can say that it works. */}
           <video
             ref={videoRef}
-            className="absolute inset-0 w-full h-full object-cover"
-            style={{ visibility: path === 'native' ? 'visible' : 'hidden' }}
+            className={cx('absolute inset-0 size-full object-cover', path !== 'native' && 'invisible')}
             playsInline
             muted
             autoPlay
           />
-          {/* Soft scan-area hint, but we still scan the entire frame */}
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div
-              className="rounded-2xl"
-              style={{
-                width: '70%',
-                aspectRatio: '1 / 1',
-                boxShadow: '0 0 0 9999px rgba(0,0,0,0.35)',
-                border: '2px dashed rgba(255,255,255,0.6)',
-              }}
-            />
-          </div>
+          {/* Where to hold the code. The whole picture is searched all the same. */}
+          {!error && <div aria-hidden className="pointer-events-none absolute inset-[14%] rounded-lg border-2 border-(--camera-frame)" />}
         </div>
-
-        {error && (
-          <p className="text-[12px] text-[#FF453A] text-center">{error}</p>
-        )}
-
-        <p className="text-[12px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-          Point at the QR. Whole frame is scanned — alignment isn't required.
-        </p>
+        {error ? <Notice role="alert">{error}</Notice> : <p className="text-center text-small text-secondary">Point at the host's invite QR. It is read as soon as it is in the picture.</p>}
       </div>
-    </div>
+    </Dialog>
   );
 }
 

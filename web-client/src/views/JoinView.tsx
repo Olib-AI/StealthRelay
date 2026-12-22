@@ -1,35 +1,93 @@
-import { useState, useCallback, useRef } from 'react';
-import { Link2, QrCode, Loader2, AlertCircle, ArrowRight, FileLock } from 'lucide-react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { useConnectionStore } from '../stores/connection.ts';
 import { usePoolStore } from '../stores/pool.ts';
 import { parseInvitationUrl, isInvitationExpired } from '../crypto/invitation.ts';
 import { decodeCard, decodeCardQRText } from '../crypto/sealed-card.ts';
-
 import { transport } from '../transport/websocket.ts';
-import ProfileSetup from '../components/ProfileSetup.tsx';
+import { usePoolSummary } from '../hooks/usePool.ts';
+import { useWindow } from '../desktop/window-context.ts';
+import { StatusDot } from '../ui/Badge.tsx';
+import { Button } from '../ui/Button.tsx';
+import { Notice } from '../ui/Notice.tsx';
+import { SidebarHeading, SidebarRow, SplitView } from '../ui/SplitView.tsx';
+import { StateView } from '../ui/StateView.tsx';
+import { CardIcon, CheckIcon, LinkIcon, LockIcon, PoolIcon, QrIcon } from '../ui/icons.tsx';
+import { cx } from '../ui/cx.ts';
+import { FIELD, FIELD_LABEL } from '../ui/field.ts';
+import ProfileRow from '../components/ProfileRow.tsx';
 import QRScanner from '../components/QRScanner.tsx';
-import ThemeToggle from '../components/ThemeToggle.tsx';
 
 const BAD_CARD_TEXT = "This invite card is damaged, or isn't a StealthOS card. Ask the host for a new one.";
 
-function JoinView() {
+/** What this page protects, and what it can't. */
+function PrivacyNote() {
+  return (
+    <p className="flex gap-2 text-caption text-tertiary">
+      <LockIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span>Messages are encrypted on this page before they're sent, so the relay can't read them. This page comes from whoever hosts it, so use a copy you trust. No account required.</span>
+    </p>
+  );
+}
+
+/** From the request to the host's answer. */
+function Joining() {
+  const pool = usePoolSummary();
+  const status = useConnectionStore((s) => s.status);
+  const powProgress = useConnectionStore((s) => s.powProgress);
+  const keyHint = useConnectionStore((s) => s.keyHint);
+  const isWaiting = status === 'waiting_approval';
+
+  return (
+    <div className="space-y-5">
+      <StateView
+        role="status"
+        icon={PoolIcon}
+        title={isWaiting ? 'Waiting for the host to let you in' : 'Connecting to the relay'}
+        text={isWaiting ? 'The host has your request. This page opens the pool as soon as they accept it.' : pool.relay}
+      />
+      <div className="mx-auto h-1 w-40 overflow-hidden rounded-full bg-surface-secondary">
+        <div className="animate-working h-full w-1/3 rounded-full bg-accent" />
+      </div>
+      {powProgress !== null && (
+        <p className="text-center text-small text-secondary">
+          Solving proof-of-work challenge…
+          <span className="block text-caption text-tertiary tabular-nums">{powProgress.toLocaleString()} hashes tried</span>
+        </p>
+      )}
+      {isWaiting && keyHint && (
+        <div className="rounded-md border border-border bg-surface p-4">
+          <p className="text-caption text-secondary">Your key starts with</p>
+          <p className="font-mono text-title font-semibold tracking-[0.08em] select-text">{keyHint}</p>
+          <p className="pt-1 text-caption text-secondary">The host sees this too, and may ask you for it.</p>
+        </div>
+      )}
+      {isWaiting && <div className="flex justify-center"><Button kind="secondary" onClick={() => transport.disconnect()}>Cancel</Button></div>}
+    </div>
+  );
+}
+
+/** Connection Pool before there is one: the way in is an invitation. */
+function JoinView({ onEditProfile }: { onEditProfile: () => void }) {
   const [inviteUrl, setInviteUrl] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [isValid, setIsValid] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const [isDropTarget, setIsDropTarget] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const linkRef = useRef<HTMLInputElement | null>(null);
   const latestUrl = useRef('');
   const status = useConnectionStore((s) => s.status);
   const error = useConnectionStore((s) => s.error);
-  const powProgress = useConnectionStore((s) => s.powProgress);
-  const keyHint = useConnectionStore((s) => s.keyHint);
   const userProfile = usePoolStore((s) => s.userProfile);
+  const pool = usePoolSummary();
+  const { isWide } = useWindow();
 
   const validateUrl = useCallback((url: string) => {
     latestUrl.current = url;
     setInviteUrl(url);
     setParseError(null);
+    setCardError(null);
     setIsValid(false);
 
     if (url.trim().length === 0) return;
@@ -53,8 +111,10 @@ function JoinView() {
     }
   }, []);
 
+  const canJoin = isValid && userProfile.displayName.trim().length > 0;
+
   function handleJoin() {
-    if (!isValid || userProfile.displayName.trim().length === 0) return;
+    if (!canJoin) return;
     void transport.connect(inviteUrl);
     // The link holds the pool's invite key. It has done its job, so it doesn't stay on screen.
     setInviteUrl('');
@@ -95,182 +155,120 @@ function JoinView() {
       const text = await navigator.clipboard.readText();
       validateUrl(text);
     } catch {
-      // Clipboard access denied
+      setParseError("This page isn't allowed to read the clipboard. Paste the link into the field instead.");
     }
   }
 
-  const isConnecting = status === 'connecting' || status === 'waiting_approval';
+  const isJoining = status === 'connecting' || status === 'waiting_approval';
+  const problem = parseError ?? cardError ?? (status === 'failed' ? error : null);
+  const scan = () => setShowScanner(true);
+  const chooseCard = () => fileInputRef.current?.click();
 
-  return (
-    <div className="flex-1 flex flex-col items-center min-h-0 overflow-y-auto px-4 py-6" style={{ backgroundColor: 'var(--bg-page)' }}>
-      <div className="w-full max-w-md space-y-5">
-        {/* Header */}
-        <div className="text-center space-y-2">
-          <img src="/logo.png" alt="StealthOS" className="h-20 w-20 mb-2 mx-auto" />
-          <h1 className="text-[28px] font-bold" style={{ color: 'var(--text-primary)' }}>StealthRelay</h1>
-          <p className="text-[15px]" style={{ color: 'var(--text-secondary)' }}>
-            Join a pool to chat with friends
-          </p>
-        </div>
-
-        {/* Profile Setup */}
-        <div className="rounded-xl p-4" style={{ backgroundColor: 'var(--bg-surface)' }}>
-          <h2 className="text-[15px] font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Your Profile</h2>
-          <ProfileSetup />
-        </div>
-
-        {/* Join Section */}
-        <div className="rounded-xl p-4 space-y-3" style={{ backgroundColor: 'var(--bg-surface)' }}>
-          <h2 className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>Join a Pool</h2>
-
-          {/* Invitation URL input */}
-          <div className="space-y-2">
-            <div className="relative">
-              <div className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-tertiary)' }}>
-                <Link2 className="h-4 w-4" />
-              </div>
-              <input
-                type="text"
-                value={inviteUrl}
-                onChange={(e) => validateUrl(e.target.value)}
-                placeholder="stealth://invite/..."
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                className="w-full pl-9 pr-16 py-3 rounded-[10px] text-[15px] focus:border-[#007AFF] transition-colors"
-                style={{ backgroundColor: 'var(--bg-surface)', borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-primary)' }}
-                disabled={isConnecting}
-              />
-              <button
-                type="button"
-                onClick={handlePaste}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[#007AFF] font-medium px-2 py-1 rounded-md"
-                style={{ backgroundColor: 'var(--bg-tertiary)' }}
-                disabled={isConnecting}
-              >
-                Paste
-              </button>
-            </div>
-
-            {parseError && (
-              <div className="flex items-start gap-2 text-xs text-[#FF453A]">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <span>{parseError}</span>
-              </div>
-            )}
-
-            {isValid && (
-              <p className="text-xs text-[#30D158] flex items-center gap-1">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#30D158]" />
-                Valid invitation
-              </p>
-            )}
-          </div>
-
-          {/* QR Scanner button */}
-          <button
-            type="button"
-            onClick={() => setShowScanner(true)}
-            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-[15px] font-medium transition-colors hover:bg-[rgba(0,122,255,0.16)] disabled:opacity-50"
-            style={{ backgroundColor: 'rgba(0,122,255,0.10)', borderWidth: '1px', borderStyle: 'solid', borderColor: 'rgba(0,122,255,0.35)', color: '#007AFF' }}
-            disabled={isConnecting}
-          >
-            <QrCode className="h-4 w-4" />
-            Scan QR Code
-          </button>
-
-          {/* Open invite card */}
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-[15px] font-medium transition-colors hover:bg-[rgba(0,122,255,0.16)] disabled:opacity-50"
-            style={{ backgroundColor: 'rgba(0,122,255,0.10)', borderWidth: '1px', borderStyle: 'solid', borderColor: 'rgba(0,122,255,0.35)', color: '#007AFF' }}
-            disabled={isConnecting}
-          >
-            <FileLock className="h-4 w-4" />
-            Open invite card (.stcard)
-          </button>
+  const invitation = (
+    <div className="space-y-5">
+      <StateView
+        icon={PoolIcon}
+        title="Join via Invitation"
+        text={isWide ? 'Open the invite card your friend sent you, drop it here, or paste their invitation link.' : 'Open the invite card your friend sent you, or paste their invitation link.'}
+      />
+      <div>
+        <label htmlFor="invitation" className={FIELD_LABEL}>Invitation Link</label>
+        <div className="relative">
+          <LinkIcon aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-secondary" />
           <input
-            ref={fileInputRef}
-            type="file"
-            accept=".stcard,application/vnd.stealthos.card"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleCardFile(file);
-              e.target.value = '';
-            }}
+            ref={linkRef}
+            id="invitation"
+            type="text"
+            value={inviteUrl}
+            onChange={(e) => validateUrl(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') handleJoin(); }}
+            placeholder="Paste the link here"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            aria-invalid={parseError !== null}
+            className={cx(FIELD, 'h-11 pr-[72px] pl-9')}
           />
-
-          {cardError && (
-            <div className="flex items-start gap-2 text-xs text-[#FF453A]">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>{cardError}</span>
-            </div>
-          )}
-
-          {/* Join button */}
           <button
             type="button"
-            onClick={handleJoin}
-            disabled={!isValid || isConnecting || userProfile.displayName.trim().length === 0}
-            className="w-full flex items-center justify-center gap-2 py-4 bg-[#007AFF] hover:bg-[#0071E3] text-white text-[17px] font-semibold rounded-xl transition-colors disabled:cursor-not-allowed"
-            style={(!isValid || isConnecting || userProfile.displayName.trim().length === 0) ? { backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-tertiary)' } : undefined}
+            onClick={() => void handlePaste()}
+            className="absolute top-0.5 right-0.5 bottom-0.5 rounded-md px-3.5 text-small font-semibold text-accent hover:bg-surface"
           >
-            {isConnecting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {status === 'waiting_approval' ? 'Waiting for host approval...' : 'Connecting...'}
-              </>
-            ) : (
-              <>
-                Join Pool
-                <ArrowRight className="h-4 w-4" />
-              </>
-            )}
+            Paste
           </button>
-
-          {status === 'waiting_approval' && keyHint && (
-            <p className="text-xs text-center" style={{ color: 'var(--text-secondary)' }}>
-              Your key starts with <span className="font-mono select-text">{keyHint}</span>. The host sees this too, and may ask you for it.
-            </p>
-          )}
-
-          {/* PoW progress */}
-          {powProgress !== null && (
-            <div className="space-y-1">
-              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Solving proof-of-work challenge...</p>
-              <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-tertiary)' }}>
-                <div className="h-full bg-[#007AFF] animate-pulse" style={{ width: '60%' }} />
-              </div>
-              <p className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{powProgress.toLocaleString()} hashes tried</p>
-            </div>
-          )}
-
-          {/* Error display */}
-          {error && status === 'failed' && (
-            <div className="flex items-start gap-2 p-3 bg-[rgba(255,69,58,0.1)] rounded-xl">
-              <AlertCircle className="h-4 w-4 text-[#FF453A] shrink-0 mt-0.5" />
-              <p className="text-xs text-[#FF453A]">{error}</p>
-            </div>
-          )}
         </div>
-
-        {/* Theme + Footer */}
-        <div className="flex flex-col items-center gap-3" style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
-          <ThemeToggle />
-          <p className="text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-            Messages are encrypted on this page before they're sent, so the relay can't read them. This page comes from whoever hosts it, so use a copy you trust. No account required.
-          </p>
+        <div aria-live="polite" className="empty:hidden mt-2">
+          {problem ? <Notice role="alert">{problem}</Notice> : isValid ? (
+            <p className="flex items-center gap-1.5 text-small text-success"><CheckIcon aria-hidden className="size-4" />This invitation can be used.</p>
+          ) : null}
         </div>
       </div>
-
-      {/* QR Scanner modal */}
-      {showScanner && (
-        <QRScanner onScan={handleQRScan} onClose={() => setShowScanner(false)} />
-      )}
+      <div className="grid grid-cols-2 justify-center gap-2 lg:flex lg:flex-wrap">
+        <Button size="compact" icon={PoolIcon} onClick={handleJoin} disabled={!canJoin} className="max-lg:col-span-2">Join Pool</Button>
+        <Button size="compact" kind="secondary" icon={QrIcon} onClick={scan} className="max-lg:text-small!">Scan QR Code</Button>
+        <Button size="compact" kind="secondary" icon={CardIcon} onClick={chooseCard} className="max-lg:text-small!">Open Invite Card</Button>
+      </div>
     </div>
+  );
+
+  const content: ReactNode = (
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isJoining && e.dataTransfer.types.includes('Files')) setIsDropTarget(true);
+      }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setIsDropTarget(false); }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDropTarget(false);
+        const file = e.dataTransfer.files[0];
+        if (file && !isJoining) void handleCardFile(file);
+      }}
+    >
+      <div className={cx('mx-auto flex w-full max-w-[540px] flex-1 flex-col gap-6 px-(--pane-margin) py-5', isDropTarget && 'rounded-md outline-2 -outline-offset-8 outline-accent outline-dashed')}>
+        {!isWide && <div className="flex justify-end"><ProfileRow isCapsule onClick={onEditProfile} /></div>}
+        <div className="my-auto">{isJoining ? <Joining /> : invitation}</div>
+        <PrivacyNote />
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {isWide ? (
+        <SplitView
+          label="Pools and people"
+          leading={<span className="flex min-w-0 items-center gap-1.5 text-small text-secondary"><StatusDot tone={pool.tone} /><span className="truncate">{pool.label}</span></span>}
+          sidebar={(onChosen) => (
+            <>
+              <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2">
+                <SidebarHeading>Remote Pool</SidebarHeading>
+                <SidebarRow leading={<LinkIcon aria-hidden className="size-4 shrink-0" />} title="Join via Invitation" isSelected onClick={() => { onChosen(); linkRef.current?.focus(); }} />
+                {!isJoining && <SidebarRow leading={<QrIcon aria-hidden className="size-4 shrink-0" />} title="Scan QR Code" onClick={() => { onChosen(); scan(); }} />}
+                {!isJoining && <SidebarRow leading={<CardIcon aria-hidden className="size-4 shrink-0" />} title="Open Invite Card" onClick={() => { onChosen(); chooseCard(); }} />}
+              </div>
+              <ProfileRow onClick={() => { onChosen(); onEditProfile(); }} />
+            </>
+          )}
+        >
+          {content}
+        </SplitView>
+      ) : content}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".stcard,application/vnd.stealthos.card"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleCardFile(file);
+          e.target.value = '';
+        }}
+      />
+      {showScanner && <QRScanner onScan={handleQRScan} onClose={() => setShowScanner(false)} />}
+    </>
   );
 }
 

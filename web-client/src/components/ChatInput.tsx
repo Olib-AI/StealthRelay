@@ -1,13 +1,27 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
-import { Send, Smile, BarChart3, X, AtSign, Mic, Square, Image, Play, Pause, Trash2 } from 'lucide-react';
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { ArrowUp, Plus, X } from 'lucide-react';
 import { EMPTY_DRAFT, useChatStore } from '../stores/chat.ts';
 import { fitJpeg, MAX_MEDIA_BASE64, VOICE_BITS_PER_SECOND } from '../utils/media-size.ts';
-import { usePoolStore } from '../stores/pool.ts';
-import { useConnectionStore } from '../stores/connection.ts';
+import { useWindow } from '../desktop/window-context.ts';
+import { hasPointer } from '../hooks/useMediaQuery.ts';
+import type { Person } from '../view-model/people.ts';
+import { EMPTY_POLL } from '../view-model/poll.ts';
+import { previewText } from '../view-model/transcript.ts';
+import { IconButton } from '../ui/Button.tsx';
+import { Notice } from '../ui/Notice.tsx';
+import { Popover, PopoverItem } from '../ui/Popover.tsx';
+import { cx } from '../ui/cx.ts';
+import { MicIcon, PhotoIcon, PollIcon, SmileIcon, StopIcon, TrashIcon, type Icon } from '../ui/icons.tsx';
+import Avatar from './Avatar.tsx';
 import EmojiPicker from './EmojiPicker.tsx';
+import PollDialog from './PollDialog.tsx';
+import { AudioPlayer } from './VoicePlayer.tsx';
 
 const MAX_IMAGE_DIMENSION = 1920;
 const MAX_VOICE_DURATION_S = 60;
+/** Eight lines, as in the app. More than that scrolls. */
+const MAX_FIELD_HEIGHT = 190;
+const MAX_SUGGESTIONS = 5;
 
 /** Null: it does not fit, however small. */
 function compressImage(file: File): Promise<string | null> {
@@ -66,37 +80,42 @@ function blobToBase64(blob: Blob): Promise<string> {
 interface ChatInputProps {
   /** The conversation this box belongs to. Another one gets a box of its own. */
   conversation: string;
+  /** Who can be mentioned here. */
+  people: readonly Person[];
   onSendMessage: (text: string, replyTo?: { messageID: string; senderName: string; previewText: string }) => void;
   onSendPoll: (question: string, options: string[], allowVoteChange: boolean) => void;
   onSendVoice: (voiceData: string, voiceDuration: number) => void;
   onSendImage: (imageData: string, caption?: string) => void;
 }
 
-function ChatInput({ conversation, onSendMessage, onSendPoll, onSendVoice, onSendImage }: ChatInputProps) {
+function ChatInput({ conversation, people, onSendMessage, onSendPoll, onSendVoice, onSendImage }: ChatInputProps) {
+  const { isWide } = useWindow();
   const { text, replyingTo } = useChatStore((s) => s.drafts[conversation] ?? EMPTY_DRAFT);
   const setDraft = useChatStore((s) => s.setDraft);
   const setText = useCallback((next: string) => setDraft(conversation, { text: next }), [conversation, setDraft]);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showAttach, setShowAttach] = useState(false);
   const [showPoll, setShowPoll] = useState(false);
-  const [pollQuestion, setPollQuestion] = useState('');
-  const [pollOptions, setPollOptions] = useState(['', '']);
-  const [pollAllowChange, setPollAllowChange] = useState(true);
-  const [showMentions, setShowMentions] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const peers = usePoolStore((s) => s.peers);
-  const localPeerId = useConnectionStore((s) => s.localPeerId);
+  const [pollDraft, setPollDraft] = useState(EMPTY_POLL);
+  /** What stands after the `@` being written, or null. */
+  const [mention, setMention] = useState<string | null>(null);
+  const [suggestionIndex, setSuggestionIndex] = useState(0);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const emojiRef = useRef<HTMLButtonElement>(null);
+  const attachRef = useRef<HTMLButtonElement>(null);
+  const suggestions = mention === null
+    ? []
+    : people.filter((person) => person.isHere && person.name.toLowerCase().includes(mention.toLowerCase())).slice(0, MAX_SUGGESTIONS);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [voicePreview, setVoicePreview] = useState<{ blob: Blob; duration: number; url: string } | null>(null);
-  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordingStartRef = useRef(0);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Image state
   const [imagePreview, setImagePreview] = useState<{ base64: string; dataUrl: string } | null>(null);
@@ -183,20 +202,12 @@ function ChatInput({ conversation, onSendMessage, onSendPoll, onSendVoice, onSen
         }
       }, 200);
     } catch {
-      setMediaError('Microphone access denied');
+      setMediaError("This page can't use the microphone. Allow it in the browser and try again.");
     }
   }, [stopRecording]);
 
   function discardVoicePreview() {
-    if (voicePreview) {
-      URL.revokeObjectURL(voicePreview.url);
-      if (previewAudioRef.current) {
-        previewAudioRef.current.pause();
-        previewAudioRef.current = null;
-      }
-    }
     setVoicePreview(null);
-    setIsPreviewPlaying(false);
   }
 
   const abandonRecording = useCallback(() => {
@@ -216,31 +227,18 @@ function ChatInput({ conversation, onSendMessage, onSendPoll, onSendVoice, onSen
     discardVoicePreview();
   }
 
-  function togglePreviewPlay() {
-    if (!voicePreview) return;
-    if (isPreviewPlaying && previewAudioRef.current) {
-      previewAudioRef.current.pause();
-      setIsPreviewPlaying(false);
-      return;
-    }
-    const audio = new Audio(voicePreview.url);
-    previewAudioRef.current = audio;
-    audio.onended = () => setIsPreviewPlaying(false);
-    audio.play().then(() => setIsPreviewPlaying(true)).catch(() => setIsPreviewPlaying(false));
-  }
-
   async function sendVoice() {
     if (!voicePreview) return;
     try {
       const base64 = await blobToBase64(voicePreview.blob);
       if (base64.length > MAX_MEDIA_BASE64) {
-        setMediaError('Voice message too large to send');
+        setMediaError('This voice message is too large to send.');
         return;
       }
       onSendVoice(base64, voicePreview.duration);
       discardVoicePreview();
     } catch {
-      setMediaError('Failed to process voice message');
+      setMediaError('This voice message could not be sent. Record it again.');
     }
   }
 
@@ -248,29 +246,31 @@ function ChatInput({ conversation, onSendMessage, onSendPoll, onSendVoice, onSen
     fileInputRef.current?.click();
   }
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    setMediaError(null);
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (!file) return;
     // Reset input so same file can be selected again
     e.target.value = '';
+    if (file) void attachImage(file);
+  }
 
+  async function attachImage(file: File) {
+    setMediaError(null);
     if (!file.type.startsWith('image/')) {
-      setMediaError('Please select an image file');
+      setMediaError("That file isn't an image.");
       return;
     }
 
     try {
       const base64 = await compressImage(file);
       if (base64 === null) {
-        setMediaError('Image is too large even after compression');
+        setMediaError('This image is too large to send.');
         return;
       }
       const dataUrl = `data:image/jpeg;base64,${base64}`;
       setImagePreview({ base64, dataUrl });
       setImageCaption('');
     } catch {
-      setMediaError('Failed to process image');
+      setMediaError('This image could not be read.');
     }
   }
 
@@ -303,312 +303,285 @@ function ChatInput({ conversation, onSendMessage, onSendPoll, onSendVoice, onSen
     inputRef.current?.focus();
   }, [text, replyingTo, onSendMessage, conversation, setDraft]);
 
-  function handlePollSubmit() {
-    const q = pollQuestion.trim();
-    const opts = pollOptions.map((o) => o.trim()).filter((o) => o.length > 0);
-    if (q.length === 0 || opts.length < 2) return;
-
-    onSendPoll(q, opts, pollAllowChange);
+  function handlePollSend(question: string, options: string[], allowVoteChange: boolean) {
+    onSendPoll(question, options, allowVoteChange);
     setShowPoll(false);
-    setPollQuestion('');
-    setPollOptions(['', '']);
+    setPollDraft(EMPTY_POLL);
   }
 
+  // Grows with what is written.
+  useLayoutEffect(() => {
+    const field = inputRef.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(field.scrollHeight, MAX_FIELD_HEIGHT)}px`;
+  }, [text]);
+
+  useEffect(() => {
+    if (hasPointer()) inputRef.current?.focus();
+  }, []);
+
+  // Answering someone: the next thing typed is the answer.
+  const replyingToId = replyingTo?.id;
+  useEffect(() => {
+    if (replyingToId) inputRef.current?.focus();
+  }, [replyingToId]);
+
   function handleKeyDown(e: React.KeyboardEvent) {
+    // Return that ends a composition (Japanese, Chinese, Korean) belongs to the word, not to the message.
+    if (e.nativeEvent.isComposing) return;
+    if (suggestions.length > 0) {
+      const chosen = suggestions[suggestionIndex] ?? suggestions[0];
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setSuggestionIndex((suggestionIndex + step + suggestions.length) % suggestions.length);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && chosen) {
+        e.preventDefault();
+        insertMention(chosen.name);
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
+      if (mention !== null) setMention(null);
+      else if (replyingTo) setDraft(conversation, { replyingTo: null });
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
     }
-    if (e.key === '@') {
-      setShowMentions(true);
-    }
   }
 
-  function handleTextChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const val = e.target.value;
-    setText(val);
-    if (!val.includes('@')) {
-      setShowMentions(false);
-    }
+  function handleTextChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    const { value, selectionStart } = e.target;
+    setText(value);
+    setMention(/(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, selectionStart))?.[1] ?? null);
+    setSuggestionIndex(0);
   }
 
   function insertMention(name: string) {
-    const atIdx = text.lastIndexOf('@');
-    setText(`${atIdx >= 0 ? text.slice(0, atIdx) : text}@${name} `);
-    setShowMentions(false);
+    const caret = inputRef.current?.selectionStart ?? text.length;
+    const start = text.lastIndexOf('@', caret - 1);
+    if (start >= 0) setText(`${text.slice(0, start)}@${name} ${text.slice(caret).trimStart()}`);
+    setMention(null);
     inputRef.current?.focus();
   }
 
   function handleEmojiSelect(emoji: string) {
-    setText(text + emoji);
+    const field = inputRef.current;
+    const start = field?.selectionStart ?? text.length;
+    const end = field?.selectionEnd ?? start;
+    setText(text.slice(0, start) + emoji + text.slice(end));
     setShowEmoji(false);
-    inputRef.current?.focus();
+    if (hasPointer()) field?.focus();
   }
 
-  return (
-    <div className="shrink-0" style={{ borderTopWidth: '1px', borderTopStyle: 'solid', borderTopColor: 'var(--separator)', backgroundColor: 'var(--bg-surface)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
-      {/* Reply preview */}
-      {replyingTo && (
-        <div className="flex items-center gap-2 px-4 py-1.5 border-l-2 border-[#007AFF]" style={{ backgroundColor: 'var(--bg-tertiary)' }}>
-          <div className="flex-1 min-w-0">
-            <p className="text-[12px] text-[#007AFF]">Replying to {replyingTo.senderName}</p>
-            <p className="text-[12px] truncate" style={{ color: 'var(--text-secondary)' }}>{replyingTo.text}</p>
-          </div>
-          <button type="button" onClick={() => setDraft(conversation, { replyingTo: null })} style={{ color: 'var(--text-secondary)' }}>
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+  function handlePaste(e: React.ClipboardEvent) {
+    const image = [...e.clipboardData.files].find((file) => file.type.startsWith('image/'));
+    if (!image) return;
+    e.preventDefault();
+    void attachImage(image);
+  }
 
-      {/* Poll creator */}
-      {showPoll && (
-        <div className="p-3 space-y-2 animate-slide-up" style={{ backgroundColor: 'var(--bg-tertiary)', borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' }}>
-          <div className="flex items-center justify-between">
-            <span className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>Create Poll</span>
-            <button type="button" onClick={() => setShowPoll(false)} style={{ color: 'var(--text-secondary)' }}>
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <input
-            type="text"
-            value={pollQuestion}
-            onChange={(e) => setPollQuestion(e.target.value)}
-            placeholder="Question"
-            className="w-full px-2 py-1.5 rounded-[10px] text-[15px]"
-            style={{ backgroundColor: 'var(--bg-surface)', borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-primary)' }}
-          />
-          {pollOptions.map((opt, idx) => (
-            <div key={idx} className="flex gap-1">
-              <input
-                type="text"
-                value={opt}
-                onChange={(e) => {
-                  const copy = [...pollOptions];
-                  copy[idx] = e.target.value;
-                  setPollOptions(copy);
-                }}
-                placeholder={`Option ${idx + 1}`}
-                className="flex-1 px-2 py-1 rounded-[10px] text-[15px]"
-                style={{ backgroundColor: 'var(--bg-surface)', borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-primary)' }}
-              />
-              {pollOptions.length > 2 && (
-                <button type="button" onClick={() => setPollOptions(pollOptions.filter((_, i) => i !== idx))} className="text-[#FF453A] text-xs px-1">
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          ))}
-          <div className="flex items-center justify-between">
-            <button type="button" onClick={() => setPollOptions([...pollOptions, ''])} className="text-[13px] text-[#007AFF]">+ Add option</button>
-            <label className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-              <input type="checkbox" checked={pollAllowChange} onChange={(e) => setPollAllowChange(e.target.checked)} className="rounded" />
-              Allow vote change
-            </label>
-          </div>
-          <button type="button" onClick={handlePollSubmit} className="w-full py-2 bg-[#007AFF] text-white text-[13px] font-semibold rounded-xl transition-colors">
-            Send Poll
-          </button>
-        </div>
-      )}
+  const isPlain = !isRecording && voicePreview === null && imagePreview === null;
+  const canSend = text.trim().length > 0;
+  const chooseImage = () => { setShowAttach(false); handleImagePick(); };
+  const createPoll = () => { setShowAttach(false); setShowPoll(true); };
+  const record = () => void startRecording();
 
-      {/* Media error */}
-      {mediaError && (
-        <div className="flex items-center gap-2 px-4 py-1.5 border-l-2 border-[#FF453A] animate-fade-in" style={{ backgroundColor: 'rgba(255, 69, 58, 0.1)' }}>
-          <p className="flex-1 text-[12px] text-[#FF453A]">{mediaError}</p>
-          <button type="button" onClick={() => setMediaError(null)} className="text-[#FF453A]">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+  const emojiButton = (
+    <IconButton ref={emojiRef} icon={SmileIcon} label="Emoji" isActive={showEmoji} aria-expanded={showEmoji} onClick={() => setShowEmoji(!showEmoji)} />
+  );
 
-      {/* Voice preview */}
-      {voicePreview && (
-        <div className="flex items-center gap-2 px-4 py-2 animate-slide-up" style={{ backgroundColor: 'var(--bg-tertiary)', borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' }}>
-          <button
-            type="button"
-            onClick={togglePreviewPlay}
-            className="h-8 w-8 rounded-full bg-[#007AFF] flex items-center justify-center text-white transition-colors shrink-0"
-          >
-            {isPreviewPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 ml-0.5" />}
-          </button>
-          <div className="flex-1 min-w-0">
-            <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--separator)' }}>
-              <div className="h-full w-full bg-[#007AFF] rounded-full" />
-            </div>
-            <span className="text-[10px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>{formatRecordingTime(voicePreview.duration)}</span>
-          </div>
-          <button
-            type="button"
-            onClick={discardVoicePreview}
-            className="text-[#FF453A] transition-colors shrink-0"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={sendVoice}
-            className="h-8 w-8 rounded-full bg-[#007AFF] flex items-center justify-center text-white transition-colors shrink-0"
-          >
-            <Send className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+  // On a phone the words need the room once there are some.
+  let tools = isWide || canSend ? (
+    <>
+      <IconButton ref={attachRef} icon={Plus} label="Attach" isActive={showAttach} aria-expanded={showAttach} onClick={() => setShowAttach(!showAttach)} />
+      {emojiButton}
+    </>
+  ) : (
+    <>
+      <IconButton icon={PhotoIcon} label="Choose Image" onClick={chooseImage} />
+      <IconButton icon={PollIcon} label="Create Poll" onClick={createPoll} />
+      {emojiButton}
+    </>
+  );
+  if (isRecording || voicePreview) tools = <IconButton icon={TrashIcon} label="Delete recording" tone="danger" onClick={cancelRecording} />;
+  else if (imagePreview) tools = <IconButton icon={TrashIcon} label="Remove image" tone="danger" onClick={discardImagePreview} />;
 
-      {/* Image preview */}
-      {imagePreview && (
-        <div className="p-3 space-y-2 animate-slide-up" style={{ backgroundColor: 'var(--bg-tertiary)', borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' }}>
-          <div className="flex items-start gap-2">
-            <img
-              src={imagePreview.dataUrl}
-              alt="Preview"
-              className="h-20 w-20 rounded-[14px] object-cover shrink-0"
-            />
-            <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-              <input
-                type="text"
-                value={imageCaption}
-                onChange={(e) => setImageCaption(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); sendImage(); } }}
-                placeholder="Add a caption (optional)"
-                className="w-full px-2 py-1.5 rounded-[10px] text-[15px] focus:border-[#007AFF] transition-colors"
-                style={{ backgroundColor: 'var(--bg-surface)', borderWidth: '1px', borderStyle: 'solid', borderColor: 'var(--separator)', color: 'var(--text-primary)' }}
-              />
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={discardImagePreview}
-                  className="text-[12px] text-[#FF453A] transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={sendImage}
-                  className="px-3 py-1 bg-[#007AFF] text-white text-[12px] font-semibold rounded-lg transition-colors"
-                >
-                  Send Image
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Hidden file input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleFileChange}
-        className="hidden"
+  let field: ReactNode;
+  if (isRecording) {
+    field = (
+      <span className="flex min-h-target flex-1 items-center gap-2.5 px-2">
+        <span aria-hidden className="animate-recording size-2.5 shrink-0 rounded-full bg-danger" />
+        <span role="status" className="flex-1 text-body">Recording</span>
+        <span className="text-small text-secondary tabular-nums">{formatRecordingTime(recordingDuration)} / {formatRecordingTime(MAX_VOICE_DURATION_S)}</span>
+      </span>
+    );
+  } else if (voicePreview) {
+    field = (
+      <span className="flex min-h-target min-w-0 flex-1 items-center px-1.5 text-accent [--player-time:var(--text-primary)]">
+        <span className="flex w-full max-w-[320px]"><AudioPlayer url={voicePreview.url} recording={voicePreview.blob} knownDuration={voicePreview.duration} /></span>
+      </span>
+    );
+  } else if (imagePreview) {
+    field = (
+      <span className="flex min-w-0 flex-1 items-end gap-2.5 p-1.5">
+        <img src={imagePreview.dataUrl} alt="Image to send" className="size-16 shrink-0 rounded-md object-cover lg:size-20" />
+        <input
+          type="text"
+          autoFocus={hasPointer()}
+          autoComplete="off"
+          aria-label="Caption"
+          value={imageCaption}
+          onChange={(e) => setImageCaption(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter') sendImage();
+            if (e.key === 'Escape') discardImagePreview();
+          }}
+          placeholder="Add a caption…"
+          className="h-8 min-w-0 flex-1 bg-transparent text-body outline-none"
+        />
+      </span>
+    );
+  } else {
+    field = (
+      <textarea
+        ref={inputRef}
+        rows={1}
+        value={text}
+        onChange={handleTextChange}
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+        placeholder="Message"
+        aria-label="Message"
+        enterKeyHint="send"
+        className="block min-h-[42px] min-w-0 flex-1 resize-none bg-transparent px-3.5 py-[10.5px] text-body outline-none lg:min-h-[32px] lg:px-1.5 lg:py-[5.5px]"
       />
+    );
+  }
 
-      {/* Input bar */}
-      {isRecording ? (
-        <div className="flex items-center gap-3 px-3 py-2 animate-fade-in">
-          <div className="h-2.5 w-2.5 rounded-full bg-[#FF453A] animate-pulse shrink-0" />
-          <span className="text-[15px] text-[#FF453A] font-medium tabular-nums">{formatRecordingTime(recordingDuration)}</span>
-          <div className="flex-1 flex items-center justify-center">
-            <span className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>Recording...</span>
-          </div>
-          <button
-            type="button"
-            onClick={cancelRecording}
-            className="transition-colors shrink-0" style={{ color: 'var(--text-secondary)' }}
-          >
-            <X className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={stopRecording}
-            className="h-10 w-10 rounded-full bg-[#FF453A] flex items-center justify-center text-white transition-colors shrink-0"
-          >
-            <Square className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ) : (
-        <div className="relative flex items-center gap-1.5 px-2 py-2">
-          {/* Mentions dropdown */}
-          {showMentions && (
-            <div className="absolute bottom-full mb-1 left-3 rounded-xl p-1 w-48 max-h-32 overflow-y-auto z-20 animate-fade-in" style={{ backgroundColor: 'var(--bg-surface)' }}>
-              {peers.filter((p) => p.peerId !== localPeerId).map((peer) => (
-                <button
-                  key={peer.peerId}
-                  type="button"
-                  onClick={() => insertMention(peer.displayName)}
-                  className="w-full text-left px-2 py-1.5 text-[13px] rounded-lg flex items-center gap-1.5"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <AtSign className="h-3 w-3 text-[#007AFF]" />
-                  {peer.displayName}
-                </button>
-              ))}
-            </div>
-          )}
+  let action = <RoundButton icon={ArrowUp} label="Send" isOff={!canSend} onClick={handleSend} />;
+  if (isRecording) action = <RoundButton icon={StopIcon} label="Stop recording" isDanger onClick={stopRecording} />;
+  else if (voicePreview) action = <RoundButton icon={ArrowUp} label="Send" onClick={() => void sendVoice()} />;
+  else if (imagePreview) action = <RoundButton icon={ArrowUp} label="Send" onClick={sendImage} />;
+  else if (!isWide && !canSend) action = <RoundButton icon={MicIcon} label="Record a voice message" onClick={record} />;
 
-          {/* Emoji picker */}
-          {showEmoji && (
-            <EmojiPicker onSelect={handleEmojiSelect} onClose={() => setShowEmoji(false)} />
-          )}
-
-          <button
-            type="button"
-            onClick={() => { setShowEmoji(!showEmoji); setShowPoll(false); }}
-            className="h-8 w-8 flex items-center justify-center transition-colors shrink-0" style={{ color: 'var(--text-secondary)' }}
-          >
-            <Smile className="h-5 w-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setShowPoll(!showPoll); setShowEmoji(false); }}
-            className="h-8 w-8 flex items-center justify-center transition-colors shrink-0" style={{ color: 'var(--text-secondary)' }}
-          >
-            <BarChart3 className="h-5 w-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleImagePick}
-            className="h-8 w-8 flex items-center justify-center transition-colors shrink-0"
-            style={{ color: 'var(--text-secondary)' }}
-            aria-label="Share image"
-          >
-            <Image className="h-5 w-5" />
-          </button>
-
-          <input
-            ref={inputRef}
-            type="text"
-            value={text}
-            onChange={handleTextChange}
-            onKeyDown={handleKeyDown}
-            placeholder="Message..."
-            className="flex-1 min-w-0 px-3 py-2 rounded-full text-[15px] focus:ring-0 transition-colors"
-            style={{ backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }}
-          />
-
-          {text.trim().length > 0 ? (
-            <button
-              type="button"
-              onClick={handleSend}
-              className="h-9 w-9 rounded-full bg-[#007AFF] flex items-center justify-center text-white transition-colors shrink-0"
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={startRecording}
-              className="h-9 w-9 rounded-full bg-[#007AFF] flex items-center justify-center text-white transition-colors shrink-0"
-              aria-label="Record voice message"
-            >
-              <Mic className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-      )}
+  const reply = replyingTo && (
+    <div className="flex items-center gap-2 pl-1.5">
+      <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
+        <p className="truncate text-caption font-semibold text-accent">Replying to {replyingTo.senderName}</p>
+        <p className="truncate text-small text-secondary">{previewText(replyingTo)}</p>
+      </div>
+      <IconButton icon={X} label="Cancel reply" onClick={() => setDraft(conversation, { replyingTo: null })} />
     </div>
+  );
+
+  return (
+    <div
+      className={cx('shrink-0', isWide ? 'px-(--pane-margin) pb-3' : 'border-t border-separator bg-surface px-1.5 py-1.5')}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        e.preventDefault();
+        void attachImage(file);
+      }}
+    >
+      <div className="relative mx-auto w-full max-w-[780px] space-y-2">
+        {suggestions.length > 0 && (
+          <div role="listbox" aria-label="Mention someone" className="absolute bottom-full left-0 z-30 mb-2 w-[min(320px,100%)] rounded-md border border-border bg-surface-elevated p-1 shadow-floating">
+            {suggestions.map((person, index) => (
+              <button
+                key={person.peerId}
+                type="button"
+                role="option"
+                aria-selected={index === suggestionIndex}
+                tabIndex={-1}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => insertMention(person.name)}
+                className={cx('flex min-h-[44px] w-full items-center gap-2.5 rounded-sm px-2 text-left lg:min-h-[36px]', index === suggestionIndex ? 'tint-accent' : 'hover:bg-surface-secondary')}
+              >
+                <Avatar emoji={person.avatarEmoji} colorIndex={person.avatarColorIndex} size="xs" />
+                <span className="truncate text-body">{person.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mediaError && (
+          <Notice
+            role="alert"
+            trailing={<button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => setMediaError(null)} className="relative -my-1 flex size-7 items-center justify-center text-secondary after:absolute after:-inset-2"><X aria-hidden className="size-4" /></button>}
+          >
+            {mediaError}
+          </Notice>
+        )}
+
+        {isWide ? (
+          <div className="rounded-lg border border-border bg-surface p-1.5 transition-colors focus-within:border-field-border keyboard-focus:border-accent keyboard-focus:ring-1 keyboard-focus:ring-accent">
+            {reply && <div className="pb-1.5">{reply}</div>}
+            <div className="flex items-end gap-0.5">
+              {tools}
+              {field}
+              {isPlain && <IconButton icon={MicIcon} label="Record a voice message" onClick={record} />}
+              {action}
+            </div>
+          </div>
+        ) : (
+          <>
+            {reply}
+            <div className="flex items-end gap-1.5">
+              <div className="flex shrink-0">{tools}</div>
+              <div className="flex min-w-0 flex-1 rounded-[22px] border border-border bg-background focus-within:border-field-border keyboard-focus:border-accent">{field}</div>
+              {action}
+            </div>
+          </>
+        )}
+
+        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+      </div>
+
+      {showEmoji && <EmojiPicker anchor={emojiRef} onSelect={handleEmojiSelect} onClose={() => setShowEmoji(false)} />}
+      {showAttach && (
+        <Popover anchor={attachRef} label="Attach" onClose={() => setShowAttach(false)}>
+          <div className="p-1">
+            <PopoverItem icon={<PhotoIcon aria-hidden className="size-[18px]" />} onClick={chooseImage}>Choose Image…</PopoverItem>
+            <PopoverItem icon={<PollIcon aria-hidden className="size-[18px]" />} onClick={createPoll}>Create Poll</PopoverItem>
+          </div>
+        </Popover>
+      )}
+      {showPoll && <PollDialog draft={pollDraft} onChange={setPollDraft} onSend={handlePollSend} onClose={() => setShowPoll(false)} />}
+    </div>
+  );
+}
+
+interface RoundButtonProps {
+  icon: Icon;
+  label: string;
+  /** Nothing to send yet. */
+  isOff?: boolean;
+  isDanger?: boolean;
+  onClick: () => void;
+}
+
+/** The round button at the right end of the message field. */
+function RoundButton({ icon: Icon, label, isOff, isDanger, onClick }: RoundButtonProps) {
+  return (
+    <button type="button" aria-label={label} title={label} disabled={isOff} onClick={onClick} className="group/round flex size-target shrink-0 items-center justify-center enabled:active:opacity-85">
+      <span
+        className={cx(
+          'flex size-10 items-center justify-center rounded-full transition-colors lg:size-7',
+          isOff ? 'bg-surface-secondary text-tertiary' : isDanger ? 'bg-danger text-on-danger' : 'bg-accent text-on-accent',
+        )}
+      >
+        <Icon aria-hidden className="size-5 [stroke-width:2.6] lg:size-4" />
+      </span>
+    </button>
   );
 }
 

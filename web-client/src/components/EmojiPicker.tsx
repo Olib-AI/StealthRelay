@@ -1,4 +1,5 @@
-import { X } from 'lucide-react';
+import type { RefObject } from 'react';
+import { Popover } from '../ui/Popover.tsx';
 
 const EMOJI_CATEGORIES = {
   'Smileys': ['😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃', '😉', '😊', '😇', '🥰', '😍', '🤩', '😘', '😗', '😚', '😋', '😛', '😜', '🤪', '😝', '🤑', '🤗', '🤭', '🤫', '🤔', '🤐', '🤨', '😐', '😑', '😶', '😏', '😒', '🙄', '😬', '🤥', '😌', '😔', '😪', '😮‍💨', '🤤', '😴', '😷', '🤒', '🤕', '🤢', '🤧', '🥵', '🥶', '🥴', '😵', '🤯', '🤠', '🥳', '😎', '🤓', '🧐', '😈', '👿', '👻', '💀', '☠️', '👽', '🤖', '🎃'],
@@ -8,42 +9,35 @@ const EMOJI_CATEGORIES = {
 } as const;
 
 interface EmojiPickerProps {
+  anchor: RefObject<HTMLElement | null>;
   onSelect: (emoji: string) => void;
   onClose: () => void;
 }
 
-function EmojiPicker({ onSelect, onClose }: EmojiPickerProps) {
+function EmojiPicker({ anchor, onSelect, onClose }: EmojiPickerProps) {
   return (
-    <div className="absolute bottom-full mb-2 left-0 w-72 rounded-xl p-3 animate-slide-up z-20" style={{ backgroundColor: 'var(--bg-surface)' }}>
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>Emoji</span>
-        <button type="button" onClick={onClose} style={{ color: 'var(--text-secondary)' }}>
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-      <div className="max-h-48 overflow-y-auto space-y-2">
+    <Popover anchor={anchor} label="Emoji" onClose={onClose}>
+      <div className="h-[300px] max-h-[45vh] w-[376px] max-w-full space-y-3 overflow-y-auto overscroll-contain p-3 lg:w-[348px]">
         {Object.entries(EMOJI_CATEGORIES).map(([category, emojis]) => (
-          <div key={category}>
-            <p className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>{category}</p>
-            <div className="grid grid-cols-8 gap-0.5">
+          <section key={category}>
+            <h3 className="pb-1 text-caption font-semibold text-secondary">{category}</h3>
+            <div className="grid grid-cols-8">
               {emojis.map((emoji) => (
                 <button
                   key={emoji}
                   type="button"
+                  aria-label={emoji}
                   onClick={() => onSelect(emoji)}
-                  className="h-8 w-8 rounded-lg flex items-center justify-center text-base transition-colors"
-                  style={{ backgroundColor: 'transparent' }}
-                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-tertiary)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                  className="flex h-11 items-center justify-center rounded-sm text-[24px] leading-none hover:bg-surface-secondary lg:h-10 lg:text-[22px]"
                 >
                   {emoji}
                 </button>
               ))}
             </div>
-          </div>
+          </section>
         ))}
       </div>
-    </div>
+    </Popover>
   );
 }
 

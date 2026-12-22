@@ -3,8 +3,12 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.tsx';
 import { wipeLegacyIdentity } from './crypto/identity.ts';
+import { applyStoredTheme } from './hooks/useTheme.ts';
 
 wipeLegacyIdentity();
+applyStoredTheme();
+// Whoever asks their browser to save data gets the plain desktop. Safari and Firefox don't say.
+if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) document.documentElement.dataset.saveData = '';
 
 // Here rather than inline in index.html, so the Content-Security-Policy can refuse inline scripts.
 if ('serviceWorker' in navigator) {

@@ -1,236 +1,174 @@
 import { useState } from 'react';
-import { MessageSquare, Gamepad2, LogOut, Settings, Play, Bell, BellOff, ChevronRight, Shield, Lock } from 'lucide-react';
-import { usePoolStore } from '../stores/pool.ts';
+import { useChatStore } from '../stores/chat.ts';
 import { useConnectionStore } from '../stores/connection.ts';
-import { useGameStore } from '../stores/game.ts';
-import { transport } from '../transport/websocket.ts';
-import { GAMES_ENABLED } from '../protocol/features.ts';
-import { shownName } from '../protocol/peer-names.ts';
-import PeerAvatar from '../components/PeerAvatar.tsx';
-import ProfileSetup from '../components/ProfileSetup.tsx';
-import ThemeToggle from '../components/ThemeToggle.tsx';
-import { isNotificationSupported, isNotificationEnabled, requestNotificationPermission, disableNotifications } from '../hooks/useNotifications.ts';
-
-const GAME_NAMES: Record<string, string> = {
-  connect_four: 'Connect Four',
-  chain_reaction: 'Chain Reaction',
-  chess: 'Chess',
-  ludo: 'Ludo',
-};
-
-function formatServerUrl(url: string | null): string {
-  if (!url) return '';
-  try {
-    return url.replace(/^wss?:\/\//, '').replace(/\/$/, '');
-  } catch {
-    return url;
-  }
-}
+import { usePoolStore } from '../stores/pool.ts';
+import { CALLS_ENABLED, GAMES_ENABLED } from '../protocol/features.ts';
+import { usePeople, usePoolSummary } from '../hooks/usePool.ts';
+import { useWindow } from '../desktop/window-context.ts';
+import { protectionOf } from '../view-model/pool.ts';
+import type { Person } from '../view-model/people.ts';
+import { Badge, StatusDot, UnreadBadge } from '../ui/Badge.tsx';
+import { Button, TextButton } from '../ui/Button.tsx';
+import { Group, GroupRow, IconTile } from '../ui/Group.tsx';
+import { SidebarHeading, SidebarRow, SplitView } from '../ui/SplitView.tsx';
+import { Fact } from '../ui/StateView.tsx';
+import { ChatsIcon, GameIcon, KeyIcon, LockIcon, PoolIcon, ServerIcon, ShieldAlertIcon, ShieldIcon } from '../ui/icons.tsx';
+import Avatar from '../components/Avatar.tsx';
+import { SecurityCodeButton, SecurityCodeDialog } from '../components/PeerSecurityCode.tsx';
+import ProfileRow from '../components/ProfileRow.tsx';
 
 interface LobbyViewProps {
-  onNavigateChat: () => void;
-  onNavigateGames: () => void;
-  onReturnToGame?: () => void;
+  onOpenGroup: () => void;
+  onOpenPerson: (peerId: string) => void;
+  gamesLabel: string;
+  onGames: () => void;
+  onEditProfile: () => void;
+  onLeave: () => void;
 }
 
-function LobbyView({ onNavigateChat, onNavigateGames, onReturnToGame }: LobbyViewProps) {
-  const poolInfo = usePoolStore((s) => s.poolInfo);
-  const peers = usePoolStore((s) => s.peers);
-  const userProfile = usePoolStore((s) => s.userProfile);
+/** Connection Pool while in one: who is here, and what the pool runs on. */
+function LobbyView({ onOpenGroup, onOpenPerson, gamesLabel, onGames, onEditProfile, onLeave }: LobbyViewProps) {
+  const pool = usePoolSummary();
+  const people = usePeople();
+  const { isWide } = useWindow();
+  const profile = usePoolStore((s) => s.userProfile);
+  const hostPeerId = usePoolStore((s) => s.poolInfo?.hostPeerId);
   const localPeerId = useConnectionStore((s) => s.localPeerId);
-  const serverUrl = useConnectionStore((s) => s.serverUrl);
-  const [showSettings, setShowSettings] = useState(false);
-  const [notificationsOn, setNotificationsOn] = useState(isNotificationEnabled());
+  const security = useConnectionStore((s) => s.security);
+  const hostOffline = useConnectionStore((s) => s.hostOffline);
+  const peerSecurity = useChatStore((s) => s.peerSecurity);
+  const [codeFor, setCodeFor] = useState<Person | null>(null);
+  const here = people.filter((person) => person.isHere);
+  const away = people.filter((person) => !person.isHere);
+  const protection = protectionOf(security);
+  const title = pool.name ?? 'This Pool';
 
-  const otherPeers = peers.filter((p) => p.peerId !== localPeerId);
+  const state = (
+    <span className="flex min-w-0 items-center gap-1.5 text-small text-secondary">
+      <StatusDot tone={pool.tone} />
+      <span className="truncate">{pool.label}</span>
+    </span>
+  );
+  const leave = <TextButton onClick={onLeave}>Leave Pool</TextButton>;
 
-  function handleLeave() {
-    transport.disconnect();
-  }
-
-  return (
-    <div className="flex-1 flex flex-col min-h-0" style={{ backgroundColor: 'var(--bg-page)' }}>
-      {/* Header bar */}
-      <div className="shrink-0 px-5 pt-6 pb-4 flex items-center justify-between">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="h-11 w-11 shrink-0 rounded-2xl flex items-center justify-center" style={{ background: 'linear-gradient(135deg, #007AFF, #5856D6)' }}>
-            <Lock className="h-5 w-5 text-white" />
+  const content = (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="mx-auto flex min-h-full max-w-[688px] flex-col gap-5 px-(--pane-margin) py-4">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="min-w-0 truncate text-heading font-semibold">{title}</h3>
+            <Badge tone={protection.tone} icon={protection.tone === 'success' ? LockIcon : ShieldAlertIcon}>{protection.label}</Badge>
+            <Badge>Relay</Badge>
           </div>
-          <div className="min-w-0">
-            <h1 className="text-[17px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-              {formatServerUrl(serverUrl)}
-            </h1>
-            <div className="flex items-center gap-1.5">
-              <span className="h-[6px] w-[6px] rounded-full bg-[#30D158]" />
-              <span className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
-                {otherPeers.length + 1} online
-              </span>
-            </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="compact" icon={ChatsIcon} onClick={onOpenGroup}>Open Pool Chat</Button>
+            {GAMES_ENABLED && <Button size="compact" kind="secondary" icon={GameIcon} onClick={onGames}>{gamesLabel}</Button>}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowSettings(!showSettings)}
-          className="h-9 w-9 shrink-0 rounded-full flex items-center justify-center active:scale-90 transition-transform"
-          style={{ backgroundColor: 'var(--bg-tertiary)' }}
-        >
-          <Settings className="h-[18px] w-[18px]" style={{ color: 'var(--text-secondary)' }} />
-        </button>
-      </div>
 
-      {/* Settings panel */}
-      {showSettings && (
-        <div className="mx-4 mb-3 rounded-2xl p-4 space-y-3 animate-fade-in" style={{ backgroundColor: 'var(--bg-secondary)' }}>
-          <ProfileSetup
-            compact
-            onDone={() => {
-              setShowSettings(false);
-              transport.updateProfile();
-            }}
+        <Group title="Participants" trailing={pool.count} footer={here.length === 0 ? 'Nobody else is here yet. Everyone the host lets in appears here.' : undefined}>
+          <GroupRow
+            leading={<Avatar emoji={profile.avatarEmoji} colorIndex={profile.avatarColorIndex} size="sm" />}
+            title={
+              <>
+                <span className="truncate">{profile.displayName}</span>
+                {localPeerId !== null && localPeerId === hostPeerId && <Badge tone="warning">Host</Badge>}
+                <Badge tone="accent">You</Badge>
+              </>
+            }
+            detail={<span className={pool.isReconnecting ? 'text-warning' : 'text-success'}>{pool.isReconnecting ? pool.label : 'Connected'}</span>}
+            actions={<TextButton onClick={onEditProfile}>Edit Profile</TextButton>}
           />
-          <div className="flex items-center justify-between pt-3" style={{ borderTopWidth: '1px', borderTopStyle: 'solid', borderTopColor: 'var(--separator)' }}>
-            <span className="text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>Appearance</span>
-            <ThemeToggle />
-          </div>
-          {isNotificationSupported() && (
-            <div className="flex items-center justify-between pt-3" style={{ borderTopWidth: '1px', borderTopStyle: 'solid', borderTopColor: 'var(--separator)' }}>
-              <span className="text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>Notifications</span>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (notificationsOn) {
-                    disableNotifications();
-                    setNotificationsOn(false);
-                  } else {
-                    const granted = await requestNotificationPermission();
-                    setNotificationsOn(granted);
-                  }
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors"
-                style={
-                  notificationsOn
-                    ? { backgroundColor: '#30D158', color: '#FFFFFF' }
-                    : { backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }
-                }
-              >
-                {notificationsOn ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
-                {notificationsOn ? 'On' : 'Off'}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+          {here.map((person) => (
+            <GroupRow
+              key={person.peerId}
+              label={`Message ${person.name}`}
+              leading={<Avatar emoji={person.avatarEmoji} colorIndex={person.avatarColorIndex} size="sm" />}
+              title={<><span className="truncate">{person.name}</span>{person.isHost && <Badge tone="warning">Host</Badge>}</>}
+              detail={<span className={person.isHost && hostOffline ? 'text-warning' : 'text-success'}>{person.isHost && hostOffline ? 'Offline' : 'Connected'}</span>}
+              trailing={<UnreadBadge count={person.unread} />}
+              onClick={() => onOpenPerson(person.peerId)}
+              actions={peerSecurity[person.peerId] && <SecurityCodeButton name={person.name} onClick={() => setCodeFor(person)} />}
+            />
+          ))}
+        </Group>
 
-      {/* Main content — fills remaining space */}
-      <div className="flex-1 flex flex-col min-h-0 px-4 pb-6">
-
-        {/* Return to active game banner */}
-        {(() => {
-          const gameActive = useGameStore.getState().isGameActive;
-          const gameType = useGameStore.getState().activeGameType;
-          if (!gameActive || !gameType || !onReturnToGame) return null;
-          return (
-            <button
-              type="button"
-              onClick={onReturnToGame}
-              className="w-full shrink-0 mb-4 rounded-2xl p-4 flex items-center gap-3 active:scale-[0.98] transition-transform"
-              style={{ background: 'linear-gradient(135deg, #30D158, #28B84D)' }}
-            >
-              <Play className="h-5 w-5 text-white" />
-              <span className="flex-1 text-left text-[15px] font-semibold text-white">
-                Return to {GAME_NAMES[gameType] ?? gameType}
-              </span>
-              <ChevronRight className="h-4 w-4 text-white/60" />
-            </button>
-          );
-        })()}
-
-        {/* Chat & Games — big tap targets */}
-        <div className="grid grid-cols-2 gap-3 shrink-0 mb-4">
-          <button
-            type="button"
-            onClick={onNavigateChat}
-            className="rounded-2xl p-5 flex flex-col items-center justify-center gap-3 active:scale-[0.96] transition-transform aspect-[4/3]"
-            style={{ backgroundColor: 'var(--bg-secondary)' }}
-          >
-            <div className="h-14 w-14 rounded-2xl flex items-center justify-center bg-[#007AFF]">
-              <MessageSquare className="h-7 w-7 text-white" />
-            </div>
-            <p className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>Chat</p>
-          </button>
-
-          <button
-            type="button"
-            onClick={onNavigateGames}
-            disabled={!GAMES_ENABLED}
-            className="rounded-2xl p-5 flex flex-col items-center justify-center gap-3 active:scale-[0.96] transition-transform aspect-[4/3] disabled:active:scale-100"
-            style={{ backgroundColor: 'var(--bg-secondary)', opacity: GAMES_ENABLED ? 1 : 0.6 }}
-          >
-            <div className="h-14 w-14 rounded-2xl flex items-center justify-center bg-[#BF5AF2]">
-              <Gamepad2 className="h-7 w-7 text-white" />
-            </div>
-            <p className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>Games</p>
-            {!GAMES_ENABLED && <p className="text-[11px] text-center" style={{ color: 'var(--text-secondary)' }}>Not available on the web yet</p>}
-          </button>
-        </div>
-
-        {/* People — takes remaining space and scrolls */}
-        <div className="flex-1 flex flex-col min-h-0">
-          <p className="shrink-0 text-[13px] font-semibold uppercase tracking-wider mb-2 px-1" style={{ color: 'var(--text-tertiary)' }}>
-            People
-          </p>
-          <div className="flex-1 min-h-0 rounded-2xl overflow-y-auto" style={{ backgroundColor: 'var(--bg-secondary)' }}>
-            {/* Self */}
-            <div className="flex items-center gap-3 px-4 py-3.5" style={{ borderBottomWidth: '0.5px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' }}>
-              <PeerAvatar emoji={userProfile.avatarEmoji} colorIndex={userProfile.avatarColorIndex} size="md" isHost={localPeerId === poolInfo?.hostPeerId} />
-              <p className="flex-1 text-[16px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                {userProfile.displayName}
-              </p>
-              <span className="text-[11px] font-medium px-2.5 py-1 rounded-full" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-tertiary)' }}>You</span>
-            </div>
-
-            {/* Others */}
-            {otherPeers.map((peer, i) => (
-              <div
-                key={peer.peerId}
-                className="flex items-center gap-3 px-4 py-3.5"
-                style={i < otherPeers.length - 1 ? { borderBottomWidth: '0.5px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' } : undefined}
-              >
-                <PeerAvatar emoji={peer.avatarEmoji} colorIndex={peer.avatarColorIndex} size="md" isHost={peer.peerId === poolInfo?.hostPeerId} />
-                <p className="flex-1 text-[16px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                  {shownName(peer)}
-                </p>
-                {peer.peerId === poolInfo?.hostPeerId && (
-                  <span className="flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#FF9F0A]/15 text-[#FF9F0A]">
-                    <Shield className="h-3 w-3" />
-                    Host
-                  </span>
-                )}
-              </div>
+        {away.length > 0 && (
+          <Group title="Left the pool">
+            {away.map((person) => (
+              <GroupRow
+                key={person.peerId}
+                label={`Open the chat with ${person.name}`}
+                leading={<Avatar emoji={person.avatarEmoji} colorIndex={person.avatarColorIndex} size="sm" />}
+                title={<span className="truncate">{person.name}</span>}
+                detail="Offline"
+                trailing={<UnreadBadge count={person.unread} />}
+                hasChevron
+                onClick={() => onOpenPerson(person.peerId)}
+              />
             ))}
+          </Group>
+        )}
 
-            {otherPeers.length === 0 && (
-              <div className="flex-1 flex items-center justify-center py-10">
-                <p className="text-[14px]" style={{ color: 'var(--text-tertiary)' }}>Waiting for others to join...</p>
-              </div>
-            )}
-          </div>
-        </div>
+        <Group
+          title="Remote Pool"
+          footer={CALLS_ENABLED || GAMES_ENABLED ? undefined : "Calls and games aren't available on the web yet. Use the StealthOS app for them."}
+        >
+          <GroupRow leading={<IconTile icon={ServerIcon} />} title="Relay" detail={<span className="break-all select-text">{pool.relay}</span>} />
+          <GroupRow
+            leading={<IconTile icon={protection.tone === 'success' ? ShieldIcon : ShieldAlertIcon} tone={protection.tone === 'success' ? 'success' : 'warning'} />}
+            title={protection.label}
+            detail={protection.detail}
+          />
+          {localPeerId && <GroupRow leading={<IconTile icon={KeyIcon} tone="neutral" />} title="Your key starts with" trailing={<span className="font-mono text-small text-secondary select-text">{localPeerId.slice(0, 8)}</span>} />}
+        </Group>
 
-        {/* Leave — anchored at bottom */}
-        <div className="shrink-0 pt-4" style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
-          <button
-            type="button"
-            onClick={handleLeave}
-            className="w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl text-[15px] font-medium active:scale-[0.97] transition-transform"
-            style={{ backgroundColor: 'var(--bg-secondary)', color: '#FF453A' }}
-          >
-            <LogOut className="h-4 w-4" />
-            Leave Pool
-          </button>
-        </div>
+        {protection.tone === 'success' && <p className="mt-auto pt-1 text-center"><Fact icon={ShieldIcon}>End-to-end encrypted</Fact></p>}
       </div>
+      {codeFor && <SecurityCodeDialog peerId={codeFor.peerId} name={codeFor.name} onClose={() => setCodeFor(null)} />}
     </div>
+  );
+
+  if (!isWide) {
+    return (
+      <>
+        <div className="flex h-header shrink-0 items-center justify-between gap-2 border-b border-separator bg-surface pr-1 pl-(--pane-margin)">
+          {state}
+          {leave}
+        </div>
+        {content}
+      </>
+    );
+  }
+  return (
+    <SplitView
+      label="Pools and people"
+      leading={state}
+      trailing={leave}
+      sidebar={(onChosen) => (
+        <>
+          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2">
+            <SidebarHeading>This Pool</SidebarHeading>
+            <SidebarRow leading={<PoolIcon aria-hidden className="size-4 shrink-0 text-accent" />} title={title} isSelected trailing={<span className="text-small text-secondary tabular-nums">{pool.count}</span>} onClick={onChosen} />
+            <SidebarHeading>Participants</SidebarHeading>
+            <SidebarRow leading={<Avatar emoji={profile.avatarEmoji} colorIndex={profile.avatarColorIndex} size="sm" isHere />} title={profile.displayName} detail="You" onClick={() => { onChosen(); onEditProfile(); }} />
+            {people.map((person) => (
+              <SidebarRow
+                key={person.peerId}
+                leading={<Avatar emoji={person.avatarEmoji} colorIndex={person.avatarColorIndex} size="sm" isHere={person.isHere} />}
+                title={person.name}
+                detail={person.isHost ? 'Host' : person.isHere ? 'Connected' : 'Offline'}
+                trailing={<UnreadBadge count={person.unread} />}
+                onClick={() => { onChosen(); onOpenPerson(person.peerId); }}
+              />
+            ))}
+          </div>
+          <ProfileRow onClick={() => { onChosen(); onEditProfile(); }} />
+        </>
+      )}
+    >
+      {content}
+    </SplitView>
   );
 }
 

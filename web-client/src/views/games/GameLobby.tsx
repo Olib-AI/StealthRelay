@@ -7,15 +7,15 @@ import { transport } from '../../transport/websocket.ts';
 import { appleTimestamp } from '../../utils/time.ts';
 import type { GameControlPayload, GameInvitation, GameInvitationResponse, MultiplayerGameSession, GamePlayer } from '../../protocol/messages.ts';
 import { base64Encode } from '../../utils/base64.ts';
-import PeerAvatar from '../../components/PeerAvatar.tsx';
+import Avatar from '../../components/Avatar.tsx';
 
 const textEncoder = new TextEncoder();
 
 const GAMES = [
-  { type: 'connect_four' as const, name: 'Connect Four', color: '#FF453A', description: 'Drop pieces and get 4 in a row', players: '2 players' },
-  { type: 'chain_reaction' as const, name: 'Chain Reaction', color: '#FF9F0A', description: 'Strategic orb placement with chain explosions', players: '2-4 players' },
-  { type: 'chess' as const, name: 'Chess', color: '#5856D6', description: 'Classic chess', players: '2 players' },
-  { type: 'ludo' as const, name: 'Ludo', color: '#16A34A', description: 'Classic board game — race your tokens home', players: '2-4 players' },
+  { type: 'connect_four' as const, name: 'Connect Four', color: 'var(--game-one)', description: 'Drop pieces and get 4 in a row', players: '2 players' },
+  { type: 'chain_reaction' as const, name: 'Chain Reaction', color: 'var(--orb-3)', description: 'Strategic orb placement with chain explosions', players: '2-4 players' },
+  { type: 'chess' as const, name: 'Chess', color: 'var(--chess-dark)', description: 'Classic chess', players: '2 players' },
+  { type: 'ludo' as const, name: 'Ludo', color: 'var(--ludo-green)', description: 'Classic board game: race your tokens home', players: '2-4 players' },
 ] as const;
 
 interface GameLobbyProps {
@@ -212,44 +212,43 @@ function GameLobby({ onBack, onStartGame }: GameLobbyProps) {
   const canStart = currentSession && currentSession.players.length >= 2 && isHost;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0" style={{ backgroundColor: 'var(--bg-page)' }}>
+    <div className="flex-1 flex flex-col min-h-0 bg-background">
       {/* Top bar */}
-      <div className="flex items-center gap-3 px-4 py-3" style={{ borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)', backgroundColor: 'var(--bg-surface)' }}>
-        <button type="button" onClick={onBack} className="text-[#007AFF] transition-colors">
+      <div className="flex min-h-header shrink-0 items-center gap-3 border-b border-separator bg-background-secondary px-4">
+        <button type="button" aria-label="Back" onClick={onBack} className="flex size-target items-center justify-center text-accent">
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <Swords className="h-4 w-4 text-[#BF5AF2]" />
-        <span className="text-[17px] font-semibold" style={{ color: 'var(--text-primary)' }}>Games</span>
+        <Swords className="h-4 w-4 text-secondary" />
+        <span className="text-heading font-semibold text-primary">Games</span>
       </div>
 
       {/* Invitation modal */}
       {pendingInvitation && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="rounded-xl w-full max-w-sm p-5 space-y-4 animate-slide-up" style={{ backgroundColor: 'var(--bg-surface)' }}>
-            <h3 className="text-[17px] font-semibold text-center" style={{ color: 'var(--text-primary)' }}>Game Invitation</h3>
+        <div className="fixed inset-0 z-50 bg-scrim flex items-center justify-center p-4">
+          <div className="rounded-md w-full max-w-sm p-5 space-y-4 animate-appear bg-surface">
+            <h3 className="text-heading font-semibold text-center text-primary">Game Invitation</h3>
             <div className="flex items-center justify-center gap-3">
               {(() => {
                 const host = peers.find((p) => p.peerId === pendingInvitation.hostPeerID);
-                return host ? <PeerAvatar emoji={host.avatarEmoji} colorIndex={host.avatarColorIndex} /> : null;
+                return host ? <Avatar emoji={host.avatarEmoji} colorIndex={host.avatarColorIndex} /> : null;
               })()}
               <div>
-                <p className="text-[15px]" style={{ color: 'var(--text-primary)' }}>{pendingInvitation.hostName}</p>
-                <p className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>wants to play {pendingInvitation.gameType.replace('_', ' ')}</p>
+                <p className="text-body text-primary">{pendingInvitation.hostName}</p>
+                <p className="text-small text-secondary">wants to play {pendingInvitation.gameType.replace('_', ' ')}</p>
               </div>
             </div>
             <div className="flex gap-3">
               <button
                 type="button"
                 onClick={handleDeclineInvitation}
-                className="flex-1 flex items-center justify-center gap-1.5 py-3 rounded-xl text-[15px] transition-colors"
-                style={{ backgroundColor: 'rgba(255, 69, 58, 0.1)', color: '#FF453A' }}
+                className="flex-1 flex items-center justify-center gap-1.5 py-3 rounded-md border border-border bg-surface-secondary text-body font-semibold"
               >
                 <X className="h-4 w-4" /> Decline
               </button>
               <button
                 type="button"
                 onClick={handleAcceptInvitation}
-                className="flex-1 flex items-center justify-center gap-1.5 py-3 bg-[#30D158] text-white rounded-xl text-[15px] font-semibold transition-colors"
+                className="flex-1 flex items-center justify-center gap-1.5 py-3 bg-accent text-on-accent rounded-md text-body font-semibold transition-colors"
               >
                 <Check className="h-4 w-4" /> Accept
               </button>
@@ -260,8 +259,8 @@ function GameLobby({ onBack, onStartGame }: GameLobbyProps) {
 
       {/* Game waiting room */}
       {currentSession && currentSession.state === 'waiting' && (
-        <div className="px-4 py-4 space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' }}>
-          <p className="text-[15px] text-center" style={{ color: 'var(--text-secondary)' }}>
+        <div className="px-4 py-4 space-y-3" style={{ backgroundColor: 'var(--surface)', borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--separator)' }}>
+          <p className="text-body text-center text-secondary">
             {currentSession.players.length < 2
               ? `Waiting for players to join ${currentSession.gameType.replace('_', ' ')}...`
               : `Ready to play ${currentSession.gameType.replace('_', ' ')}!`}
@@ -270,10 +269,10 @@ function GameLobby({ onBack, onStartGame }: GameLobbyProps) {
             {currentSession.players.map((p) => {
               const peer = peers.find((pe) => pe.peerId === p.id);
               return (
-                <div key={p.id} className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                  <PeerAvatar emoji={peer?.avatarEmoji ?? p.profile?.avatarEmoji ?? '😀'} colorIndex={peer?.avatarColorIndex ?? p.colorIndex} size="sm" />
-                  <span className="text-[13px]" style={{ color: 'var(--text-primary)' }}>{p.id === localPeerId ? 'You' : (peer?.displayName ?? p.name)}</span>
-                  <span className={`h-2 w-2 rounded-full ${p.isReady ? 'bg-[#30D158]' : 'bg-[#FF9F0A]'}`} />
+                <div key={p.id} className="flex items-center gap-1.5 text-caption text-secondary">
+                  <Avatar emoji={peer?.avatarEmoji ?? p.profile?.avatarEmoji ?? '😀'} colorIndex={peer?.avatarColorIndex ?? p.colorIndex} size="sm" />
+                  <span className="text-small text-primary">{p.id === localPeerId ? 'You' : (peer?.displayName ?? p.name)}</span>
+                  <span className={`h-2 w-2 rounded-full ${p.isReady ? 'bg-success' : 'bg-warning'}`} />
                 </div>
               );
             })}
@@ -282,7 +281,7 @@ function GameLobby({ onBack, onStartGame }: GameLobbyProps) {
             <button
               type="button"
               onClick={handleStartGame}
-              className="w-full flex items-center justify-center gap-2 py-3 bg-[#30D158] text-white text-[15px] font-semibold rounded-xl transition-colors"
+              className="w-full flex items-center justify-center gap-2 py-3 bg-accent text-on-accent text-body font-semibold rounded-md transition-colors"
             >
               <Play className="h-4 w-4" /> Start Game
             </button>
@@ -292,29 +291,28 @@ function GameLobby({ onBack, onStartGame }: GameLobbyProps) {
 
       {/* Game cards */}
       <div className="flex-1 overflow-y-auto px-4 pt-4 pb-6" style={{ paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 24px)' }}>
-        <p className="text-[13px] font-semibold uppercase tracking-wider mb-3 px-1" style={{ color: 'var(--text-tertiary)' }}>
+        <p className="text-small font-semibold mb-3 px-1 text-tertiary">
           Choose a game
         </p>
-        <div className="grid grid-cols-1 gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))] gap-3">
           {GAMES.map((game) => (
             <button
               key={game.type}
               type="button"
               onClick={() => handleInvite(game.type)}
               disabled={!!currentSession}
-              className="w-full rounded-2xl p-5 flex items-center gap-4 active:scale-[0.97] transition-transform text-left disabled:opacity-50 disabled:cursor-not-allowed"
-              style={{ backgroundColor: 'var(--bg-secondary)' }}
+              className="w-full rounded-md p-5 flex items-center gap-4 border border-border text-left enabled:hover:border-border-strong disabled:opacity-50 disabled:cursor-not-allowed bg-surface"
             >
-              <div className="h-16 w-16 rounded-2xl flex items-center justify-center shrink-0" style={{ backgroundColor: game.color + '18' }}>
+              <div className="h-16 w-16 rounded-md flex items-center justify-center shrink-0" style={{ backgroundColor: `color-mix(in srgb, ${game.color} 12%, transparent)` }}>
                 {game.type === 'connect_four' && <CircleDot className="h-7 w-7" style={{ color: game.color }} />}
                 {game.type === 'chain_reaction' && <Zap className="h-7 w-7" style={{ color: game.color }} />}
                 {game.type === 'chess' && <Crown className="h-7 w-7" style={{ color: game.color }} />}
                 {game.type === 'ludo' && <Dice5 className="h-7 w-7" style={{ color: game.color }} />}
               </div>
               <div className="flex-1 min-w-0">
-                <h3 className="text-[17px] font-semibold" style={{ color: 'var(--text-primary)' }}>{game.name}</h3>
-                <p className="text-[14px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>{game.description}</p>
-                <p className="text-[12px] mt-1.5 font-medium" style={{ color: 'var(--text-tertiary)' }}>{game.players}</p>
+                <h3 className="text-heading font-semibold text-primary">{game.name}</h3>
+                <p className="text-body mt-0.5 text-secondary">{game.description}</p>
+                <p className="text-caption mt-1.5 font-medium text-tertiary">{game.players}</p>
               </div>
             </button>
           ))}

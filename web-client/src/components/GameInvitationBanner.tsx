@@ -72,22 +72,17 @@ function GameInvitationBanner({ onNavigateToGames }: GameInvitationBannerProps) 
   const gameName = GAME_NAMES[pendingInvitation.gameType] ?? pendingInvitation.gameType.replace(/_/g, ' ');
 
   return (
-    <div className="absolute top-2 left-2 right-2 z-[60] pointer-events-none animate-slide-up">
+    <div className="absolute top-2 right-3 left-3 z-[60] md:left-auto md:w-[340px] pointer-events-none animate-appear">
       <div
-        className="pointer-events-auto w-full rounded-2xl p-3 shadow-2xl border"
-        style={{
-          backgroundColor: 'rgba(88, 86, 214, 0.95)',
-          backdropFilter: 'blur(20px)',
-          borderColor: 'rgba(255, 255, 255, 0.15)',
-        }}
+        className="pointer-events-auto w-full rounded-md border border-border bg-surface-elevated p-3 shadow-floating"
       >
         <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0 bg-white/20">
-            <Gamepad2 className="h-5 w-5 text-white" />
+          <div className="h-10 w-10 rounded-md flex items-center justify-center shrink-0 tint-accent">
+            <Gamepad2 className="h-5 w-5 text-accent" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-[13px] font-bold text-white/90">Game Invitation</p>
-            <p className="text-[12px] text-white/70 truncate">
+            <p className="text-small font-semibold">Game Invitation</p>
+            <p className="text-caption text-secondary truncate">
               {hostPeer?.displayName ?? pendingInvitation.hostName} wants to play {gameName}
             </p>
           </div>
@@ -96,15 +91,14 @@ function GameInvitationBanner({ onNavigateToGames }: GameInvitationBannerProps) 
           <button
             type="button"
             onClick={handleDecline}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl text-[13px] font-medium transition-colors"
-            style={{ backgroundColor: 'rgba(255, 255, 255, 0.15)', color: 'rgba(255, 255, 255, 0.9)' }}
+            className="flex-1 flex items-center justify-center gap-1.5 min-h-target rounded-md border border-border bg-surface-secondary text-body font-semibold"
           >
             <X className="h-3.5 w-3.5" /> Decline
           </button>
           <button
             type="button"
             onClick={handleView}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl text-[13px] font-semibold transition-colors bg-white text-[#5856D6]"
+            className="flex-1 flex items-center justify-center gap-1.5 min-h-target rounded-md bg-accent text-body font-semibold text-on-accent"
           >
             <Eye className="h-3.5 w-3.5" /> View
           </button>

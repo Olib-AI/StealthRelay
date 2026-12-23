@@ -178,7 +178,8 @@ jobs:
           xcrun notarytool submit /tmp/notarize.zip \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_APP_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" || true
+            --team-id "$APPLE_TEAM_ID" \
+            || echo "::warning title=Not notarized::Apple refused ${{ matrix.artifact }}. Check the Apple ID secrets and agreements."
 
           # Cleanup
           security delete-keychain "$KEYCHAIN_PATH"

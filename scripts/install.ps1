@@ -288,15 +288,30 @@ enabled = $(if ($NoTunnel) { "false" } else { "true" })
 # ── Windows Service (via WinSW wrapper) ───────────────────────────────────────
 
 $WinSWUrl = "https://github.com/winsw/winsw/releases/download/v3.0.0-alpha.11/WinSW-net461.exe"
+$WinSWHash = "91bce26b4fa3a7534e7967c1804d7417737b7169014435e5b3b31924bf19f3ee"
 $WinSWPath = Join-Path $InstallDir "StealthRelay.exe"
 $WinSWConfig = Join-Path $InstallDir "StealthRelay.xml"
+
+# The wrapper runs with the service's rights, so only the build this script was tested with is used.
+function Install-ServiceWrapper {
+    Write-Info "Downloading service wrapper..."
+    $download = "$WinSWPath.new"
+    try {
+        Invoke-WebRequest -Uri $WinSWUrl -OutFile $download
+        $actual = (Get-FileHash -Path $download -Algorithm SHA256).Hash.ToLower()
+        if ($actual -ne $WinSWHash) {
+            Write-Fatal "Service wrapper checksum mismatch!`n  Expected: $WinSWHash`n  Actual:   $actual"
+        }
+        Move-Item -Path $download -Destination $WinSWPath -Force
+    } finally {
+        Remove-Item -Path $download -Force -ErrorAction SilentlyContinue
+    }
+}
 
 function Register-RelayService {
     Write-Info "Registering Windows Service..."
 
-    # Download WinSW service wrapper
-    Write-Info "Downloading service wrapper..."
-    Invoke-WebRequest -Uri $WinSWUrl -OutFile $WinSWPath
+    Install-ServiceWrapper
 
     # Create WinSW XML config
     $xml = @"

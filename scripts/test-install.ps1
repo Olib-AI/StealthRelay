@@ -102,6 +102,25 @@ foreach ($case in "DoesNotStart", "DoesNotAnswer") {
     Check "the old version runs" ($Running -eq "v0.1.0")
 }
 
+# ── Service wrapper ───────────────────────────────────────────────────────────
+
+$WinSWUrl = "https://example.invalid/wrapper.exe"
+function Invoke-WebRequest { param($Uri, $OutFile) Set-Content -Path $OutFile -Value $script:Served -NoNewline }
+function Test-Wrapper {
+    param([string]$Content)
+    $script:Served = $Content
+    Set-Content -Path $WinSWPath -Value "old" -NoNewline
+    try { Install-ServiceWrapper; return $true } catch { return $false }
+}
+$bytes = [System.Text.Encoding]::UTF8.GetBytes("wrapper")
+$WinSWHash = (Get-FileHash -InputStream ([System.IO.MemoryStream]::new($bytes)) -Algorithm SHA256).Hash.ToLower()
+
+Write-Host "The service wrapper"
+Check "the known build is installed" ((Test-Wrapper "wrapper") -and (Get-Content $WinSWPath -Raw) -eq "wrapper")
+Check "another one is refused" (-not (Test-Wrapper "something else"))
+Check "the one in place stays" ((Get-Content $WinSWPath -Raw) -eq "old")
+Check "nothing is left behind" (-not (Test-Path "$WinSWPath.new"))
+
 Remove-Item -Recurse -Force $Work
 Write-Host ""
 if ($script:Failed) { Write-Host "install.ps1: some tests failed"; exit 1 }

@@ -93,6 +93,10 @@ fn decode_exact<const N: usize>(text: &str) -> Option<[u8; N]> {
 /// how many unresolved join requests each pool can have simultaneously.
 const MAX_PENDING_JOINS_PER_POOL: usize = 16;
 
+/// Of those, the most that may come through one invitation, so that whoever
+/// holds one link cannot keep everybody else from asking.
+const MAX_PENDING_JOINS_PER_INVITATION: usize = 8;
+
 /// Maximum age of a pending join request before it is purged (60 seconds).
 const PENDING_JOIN_TTL_SECS: u64 = 60;
 
@@ -1427,6 +1431,10 @@ impl MessageHandler {
                     "server reclaimed successfully"
                 );
 
+                // Whoever owned the relay before is out now, not when they
+                // next disconnect.
+                self.end_pools_of_others(&pk_bytes);
+
                 // The reclaim invalidated any key still held for the setup page.
                 if let Some(ref ss) = self.setup_state {
                     ss.clear_recovery_key();
@@ -1684,13 +1692,18 @@ impl MessageHandler {
         // with one valid token from flooding the global pending_joins map
         // with thousands of entries (all targeting the same pool), which
         // would block join attempts across all other pools.
-        let pool_pending = self.pending_join_count_for_pool(pool_id);
-        if pool_pending >= MAX_PENDING_JOINS_PER_POOL {
+        // Asking again takes the place of one's own earlier request.
+        let (pool_pending, invitation_pending) =
+            self.pending_joins_beside(&client_public_key, pool_id, token_id_raw);
+        if pool_pending >= MAX_PENDING_JOINS_PER_POOL
+            || invitation_pending >= MAX_PENDING_JOINS_PER_INVITATION
+        {
             warn!(
                 connection = %connection_id,
                 pool = %pool_id,
                 pending = pool_pending,
-                "per-pool pending join limit reached ({MAX_PENDING_JOINS_PER_POOL}), rejecting"
+                through_invitation = invitation_pending,
+                "pending join limit reached, rejecting"
             );
             let error_frame = ServerFrame::Error {
                 code: 503,
@@ -1989,12 +2002,13 @@ impl MessageHandler {
             return Ok(());
         }
 
-        // (f) Pool-full check. The rejoiner is not yet in the peer list
-        //     (their previous WebSocket dropped before they got here), so
-        //     they need a free slot. `peer_count()` excludes the host;
-        //     `max_peers` includes the host, so the available guest
-        //     count is `max_peers - 1`.
-        if pool.peer_count() >= pool.max_peers.saturating_sub(1) {
+        // (f) Pool-full check. Whoever is still listed, because their old
+        //     connection has not been noticed dead, takes their own slot
+        //     over in (g); anyone else needs a free one. `peer_count()`
+        //     excludes the host; `max_peers` includes the host, so the
+        //     available guest count is `max_peers - 1`.
+        let is_listed = pool.get_peer(&PeerId(client_public_key.clone())).is_some();
+        if !is_listed && pool.peer_count() >= pool.max_peers.saturating_sub(1) {
             warn!(
                 connection = %connection_id,
                 pool = %pool_id,
@@ -3230,6 +3244,25 @@ impl MessageHandler {
         self.metrics.pools_active.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// Close every pool that belongs to another host than `owner`, and that
+    /// host's connection with it.
+    fn end_pools_of_others(&self, owner: &[u8; 32]) {
+        for pool in self.pool_registry.snapshot_pools() {
+            if pool.bound_host_public_key() == owner {
+                continue;
+            }
+            let host = pool.host_connection_id_snapshot();
+            self.close_pool_with_reason(&pool, "pool closed");
+            if let Some(host) = host {
+                self.pool_registry.unregister_connection(host);
+                let _ = self.connection_registry.send_to(
+                    host,
+                    OutboundMessage::Close(1008, "this relay has a new owner".to_owned()),
+                );
+            }
+        }
+    }
+
     /// Serialize a frame and send it to a specific connection.
     fn send_to_connection(
         &self,
@@ -3504,12 +3537,22 @@ impl MessageHandler {
         Ok(())
     }
 
-    /// Count the number of pending join requests targeting a specific pool.
-    fn pending_join_count_for_pool(&self, pool_id: PoolId) -> usize {
-        self.pending_joins
-            .iter()
-            .filter(|entry| entry.value().pool_id == pool_id)
-            .count()
+    /// How many others than `client` wait for this pool, and how many of them
+    /// came through this invitation.
+    fn pending_joins_beside(
+        &self,
+        client: &str,
+        pool_id: PoolId,
+        token_id: [u8; 16],
+    ) -> (usize, usize) {
+        let mut counts = (0, 0);
+        for join in &self.pending_joins {
+            if join.pool_id == pool_id && join.key() != client {
+                counts.0 += 1;
+                counts.1 += usize::from(join.token_id == token_id);
+            }
+        }
+        counts
     }
 }
 
@@ -5485,6 +5528,76 @@ mod tests {
         );
     }
 
+    /// Whoever changes networks comes back before the relay has noticed that
+    /// the old connection is dead. Their slot is their own, also in a full pool.
+    #[tokio::test]
+    async fn a_listed_member_rejoins_a_full_pool() {
+        let h = setup_harness();
+        let pool = h.pool_registry.get_pool(h.pool_id).expect("pool");
+        let (id, pk, pk_b64) = fresh_identity();
+        pool.approve_peer(pk);
+        let member = |id: String, connection: u64| PoolPeer {
+            peer_id: PeerId(id),
+            connection_id: ConnectionId(connection),
+            display_name: "Member".to_owned(),
+            public_key: pk,
+            connected_at: tokio::time::Instant::now(),
+            last_activity: tokio::time::Instant::now(),
+        };
+        let free = pool.max_peers - 1 - pool.peer_count();
+        for i in 0..free - 1 {
+            pool.add_peer(member(format!("filler-{i}"), 9000 + i as u64))
+                .expect("filler");
+        }
+        pool.add_peer(member(pk_b64.clone(), 9100)).expect("member");
+        let full = pool.peer_count();
+        assert_eq!(full, pool.max_peers - 1);
+
+        let mut rx = register_connection(&h.handler, ConnectionId(5002));
+        let now = chrono::Utc::now().timestamp();
+        let frame = build_member_rejoin(&id, h.pool_id.0, now, "Member");
+        dispatch_rejoin(&h.handler, ConnectionId(5002), &frame).await;
+        let frames = drain_frames(&mut rx);
+        assert!(
+            matches!(frames.first(), Some(Some(ServerFrame::JoinAccepted { .. }))),
+            "{frames:?}"
+        );
+        assert_eq!(pool.peer_count(), full);
+    }
+
+    #[tokio::test]
+    async fn one_invitation_cannot_fill_the_waiting_list() {
+        let h = setup_harness();
+        let wait = |key: String, token_id: [u8; 16]| {
+            h.handler.pending_joins.insert(
+                key,
+                PendingJoin {
+                    connection_id: ConnectionId(1),
+                    display_name: String::new(),
+                    pool_id: h.pool_id,
+                    token_id,
+                    created_at: Instant::now(),
+                },
+            );
+        };
+        for i in 0..MAX_PENDING_JOINS_PER_INVITATION {
+            wait(format!("greedy-{i}"), [1; 16]);
+        }
+        let beside =
+            |client: &str, token_id| h.handler.pending_joins_beside(client, h.pool_id, token_id);
+        assert_eq!(
+            beside("another", [1; 16]),
+            (8, 8),
+            "no room through that link"
+        );
+        assert_eq!(beside("friend", [2; 16]), (8, 0), "but through any other");
+        assert_eq!(
+            beside("greedy-0", [1; 16]),
+            (7, 7),
+            "asking again is no more"
+        );
+    }
+
     #[tokio::test]
     async fn pool_destroyed_clears_approved_set() {
         // Sanity: when a pool is destroyed (here via close_pool_impl,
@@ -5907,6 +6020,67 @@ mod tests {
         assert_ne!(new_key, old_key);
 
         assert_eq!(h.poll_recovery_key().await, None);
+    }
+
+    /// A relay is taken back because somebody else has it. They are out at
+    /// once, with everybody in their pool, and not when they next disconnect.
+    #[tokio::test]
+    async fn a_reclaim_ends_the_pools_of_the_former_owner() {
+        let mut h = ClaimHarness::new();
+        let key = h.claim().await;
+        let mut hosts = Vec::new();
+        for (owner, conn) in [([7u8; 32], 910), ([8u8; 32], 920)] {
+            let id = PoolId(Uuid::now_v7());
+            let host = ConnectionId(conn);
+            let host_rx = register_connection(&h.handler, host);
+            let registry = &h.handler.pool_registry;
+            registry
+                .create_pool(
+                    id,
+                    "Pool".to_owned(),
+                    host,
+                    PeerId("host".to_owned()),
+                    owner,
+                    "Host".to_owned(),
+                    8,
+                )
+                .expect("pool");
+            registry.register_connection(host, id, PeerId("host".to_owned()));
+            let guest = ConnectionId(conn + 1);
+            let guest_rx = register_connection(&h.handler, guest);
+            let pool = registry.get_pool(id).expect("pool");
+            pool.add_peer(PoolPeer {
+                peer_id: PeerId("guest".to_owned()),
+                connection_id: guest,
+                display_name: "Guest".to_owned(),
+                public_key: [1; 32],
+                connected_at: tokio::time::Instant::now(),
+                last_activity: tokio::time::Instant::now(),
+            })
+            .expect("guest");
+            hosts.push((id, host_rx, guest_rx));
+        }
+
+        let answer = h.reclaim("00".repeat(32)).await;
+        assert!(matches!(answer, ServerFrame::ClaimRejected { .. }));
+        assert_eq!(
+            h.handler.pool_registry.pool_count(),
+            2,
+            "a bad key ends nothing"
+        );
+
+        let answer = h.reclaim(key).await;
+        assert!(matches!(answer, ServerFrame::ClaimSuccess { .. }));
+        let (former, host_rx, guest_rx) = &mut hosts[0];
+        assert!(h.handler.pool_registry.get_pool(*former).is_none());
+        assert_eq!(close_code(host_rx), Some(1008));
+        assert_eq!(close_code(guest_rx), Some(1000));
+
+        // The new owner's own pool goes on.
+        let (own, host_rx, guest_rx) = &mut hosts[1];
+        assert!(h.handler.pool_registry.get_pool(*own).is_some());
+        assert_eq!(close_code(host_rx), None);
+        assert_eq!(close_code(guest_rx), None);
     }
 
     /// A rejected reclaim changes nothing, so the stored key still works and

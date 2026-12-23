@@ -5669,6 +5669,7 @@ mod tests {
             .pool_registry
             .get_pool(PoolId(pool_id))
             .expect("pool");
+        // Held to the end: a dropped receiver would be a connection that is gone.
         let mut guests = Vec::new();
         for (conn, name) in [(10, "Alice"), (11, "Bob")] {
             let (id, pk, _) = fresh_identity();
@@ -5685,6 +5686,7 @@ mod tests {
         let peers = peers.expect("a pool the relay kept");
         assert!(peers.contains(&"Alice".to_owned()), "{peers:?}");
         assert!(!peers.contains(&"Bob".to_owned()), "{peers:?}");
+        drop(guests);
     }
 
     // ── Failed sign-ins ────────────────────────────────────────────────

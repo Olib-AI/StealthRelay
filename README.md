@@ -70,7 +70,7 @@ The setup page displays a **QR code** - scan it with the StealthOS app to claim 
 > Set `server.print_claim_code_to_log = true` if a deployment gives you no way to run that.
 
 Open **StealthOS** → **Connection Pool** → **Host Remote Pool**:
-- Enter your server URL (`ws://your-ip:9090`)
+- Enter your relay's domain (`relay.example.com`). The app connects over TLS only, so a plain `ip:port` does not work: put the relay behind [Cloudflare Tunnel](#cloudflare-tunnel), a hosting provider or a reverse proxy with a certificate
 - Tap **Scan QR Code** and point your camera at the setup page
 - Or tap **Enter Code Manually** and paste the code
 
@@ -602,7 +602,7 @@ All frames are JSON-encoded with an internally-tagged `frame_type` discriminator
 
 | Endpoint | Port | Description |
 |----------|------|-------------|
-| `ws://host:9090/` | 9090 | WebSocket relay (client connections) |
+| `ws://host:9090/` | 9090 | WebSocket relay (client connections). StealthOS needs TLS in front of it (`wss://`) |
 | `GET /health` | 9091 | JSON health status |
 | `GET /metrics` | 9091 | Prometheus metrics |
 | `GET /setup` | 9092 | Claim page (token or session required, time-boxed) |

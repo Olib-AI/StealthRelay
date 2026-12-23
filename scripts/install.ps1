@@ -414,7 +414,9 @@ function Show-SetupUrl {
     }
 
     Write-Host ""
-    Write-Host "  WebSocket relay:  ws://127.0.0.1:9090" -ForegroundColor White
+    Write-Host "  WebSocket relay:  ws://127.0.0.1:9090 (for your tunnel or reverse proxy)" -ForegroundColor White
+    Write-Host "  In StealthOS:     enter your relay's domain, not an IP address. The app" -ForegroundColor White
+    Write-Host "                    needs TLS in front of the relay, for example Cloudflare Tunnel" -ForegroundColor White
     Write-Host "  Health check:     http://127.0.0.1:9091/health" -ForegroundColor White
     Write-Host "  Setup page:       http://127.0.0.1:9092/setup (token required," -ForegroundColor White
     Write-Host "                    stops serving the claim code 1h after startup)" -ForegroundColor White

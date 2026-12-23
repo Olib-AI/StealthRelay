@@ -735,7 +735,9 @@ show_setup_url() {
         echo ""
     fi
 
-    echo -e "  WebSocket relay:  ws://0.0.0.0:9090"
+    echo -e "  WebSocket relay:  ws://0.0.0.0:9090 (for your tunnel or reverse proxy)"
+    echo -e "  In StealthOS:     enter your relay's domain, not an IP address. The app"
+    echo -e "                    needs TLS in front of the relay, for example Cloudflare Tunnel"
     echo -e "  Health check:     http://127.0.0.1:9091/health"
     echo -e "  Setup page:       http://${setup_bind}/setup (token required,"
     echo -e "                    stops serving the claim code 1h after startup)"

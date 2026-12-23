@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect, useLayoutEffect, type ReactNo
 import { ArrowUp, Plus, X } from 'lucide-react';
 import { EMPTY_DRAFT, useChatStore } from '../stores/chat.ts';
 import { fitJpeg, MAX_MEDIA_BASE64, VOICE_BITS_PER_SECOND } from '../utils/media-size.ts';
+import { voiceMimeType } from '../utils/voice-format.ts';
 import { useWindow } from '../desktop/window-context.ts';
 import { hasPointer } from '../hooks/useMediaQuery.ts';
 import type { Person } from '../view-model/people.ts';
@@ -130,15 +131,6 @@ function ChatInput({ conversation, people, onSendMessage, onSendPoll, onSendVoic
     };
   }, [voicePreview]);
 
-  function getPreferredAudioMimeType(): string {
-    // Prefer mp4 (Safari supports it, and iOS can play it natively)
-    if (MediaRecorder.isTypeSupported('audio/mp4')) return 'audio/mp4';
-    if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) return 'audio/webm;codecs=opus';
-    if (MediaRecorder.isTypeSupported('audio/webm')) return 'audio/webm';
-    if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) return 'audio/ogg;codecs=opus';
-    return '';
-  }
-
   /** Goes up when a recording is not wanted any more: called off, or its box is gone. */
   const recordingRef = useRef(0);
 
@@ -155,6 +147,11 @@ function ChatInput({ conversation, people, onSendMessage, onSendPoll, onSendVoic
 
   const startRecording = useCallback(async () => {
     setMediaError(null);
+    const mimeType = typeof MediaRecorder === 'undefined' ? null : voiceMimeType((type) => MediaRecorder.isTypeSupported(type));
+    if (mimeType === null) {
+      setMediaError("This browser can't record voice messages that StealthOS can play. Use Safari, Chrome or Edge for them.");
+      return;
+    }
     const recording = ++recordingRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -163,9 +160,7 @@ function ChatInput({ conversation, people, onSendMessage, onSendPoll, onSendVoic
         return;
       }
       streamRef.current = stream;
-      const mimeType = getPreferredAudioMimeType();
-      const options: MediaRecorderOptions = { audioBitsPerSecond: VOICE_BITS_PER_SECOND, ...(mimeType ? { mimeType } : {}) };
-      const recorder = new MediaRecorder(stream, options);
+      const recorder = new MediaRecorder(stream, { audioBitsPerSecond: VOICE_BITS_PER_SECOND, mimeType });
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
 
@@ -184,7 +179,7 @@ function ChatInput({ conversation, people, onSendMessage, onSendPoll, onSendVoic
         setRecordingDuration(0);
         const chunks = audioChunksRef.current;
         if (chunks.length === 0) return;
-        const actualMime = recorder.mimeType || mimeType || 'audio/webm';
+        const actualMime = recorder.mimeType || mimeType;
         const blob = new Blob(chunks, { type: actualMime });
         const duration = (Date.now() - recordingStartRef.current) / 1000;
         const url = URL.createObjectURL(blob);

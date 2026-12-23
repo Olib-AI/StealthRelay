@@ -111,19 +111,12 @@ function updatePollInMessages(messages: ChatMessage[], messageId: string, option
   return messages.map((m) => {
     if (m.id.toLowerCase() !== normalizedId || !m.pollData) return m;
     if (!m.pollData.options.includes(option)) return m; // Only what the poll offers.
+    // As the app counts: a second tap on the same answer changes nothing, and a final vote stays.
+    const mine = Object.entries(m.pollData.votes).filter(([, voters]) => voters.includes(peerId)).map(([opt]) => opt);
+    if (mine.includes(option) || (mine.length > 0 && !m.pollData.allowVoteChange)) return m;
     const votes = { ...m.pollData.votes };
-    // Remove previous votes if not allowed to change
-    for (const [opt, voters] of Object.entries(votes)) {
-      if (opt !== option && voters.includes(peerId)) {
-        votes[opt] = voters.filter((id) => id !== peerId);
-      }
-    }
-    const optionVotes = votes[option] ?? [];
-    if (optionVotes.includes(peerId)) {
-      votes[option] = optionVotes.filter((id) => id !== peerId);
-    } else {
-      votes[option] = [...optionVotes, peerId];
-    }
+    for (const opt of mine) votes[opt] = (votes[opt] ?? []).filter((id) => id !== peerId);
+    votes[option] = [...(votes[option] ?? []), peerId];
     return { ...m, pollData: { ...m.pollData, votes } };
   });
 }

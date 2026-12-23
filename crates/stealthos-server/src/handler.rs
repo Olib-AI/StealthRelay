@@ -637,6 +637,7 @@ impl MessageHandler {
             | ServerFrame::Relayed { .. }
             | ServerFrame::InvitationCreated { .. }
             | ServerFrame::JoinRequestForHost { .. }
+            | ServerFrame::JoinRequestWithdrawn { .. }
             | ServerFrame::SessionResumed { .. }
             | ServerFrame::Kicked { .. }
             | ServerFrame::HeartbeatPong { .. }
@@ -1101,6 +1102,8 @@ impl MessageHandler {
                 pool_id,
                 session_token: new_session_token,
                 max_message_size: Some(self.max_message_size),
+                // The host knows only who was here before it went away.
+                peers: Some(existing.peers()),
             };
             self.send_to_connection(connection_id, &result_frame)?;
 
@@ -1188,6 +1191,7 @@ impl MessageHandler {
             pool_id,
             session_token,
             max_message_size: Some(self.max_message_size),
+            peers: None,
         };
         self.send_to_connection(connection_id, &result_frame)
     }
@@ -2285,6 +2289,17 @@ impl MessageHandler {
                 .connections_active
                 .fetch_add(1, Ordering::Relaxed);
 
+            // They hung up while the host said yes, and their disconnect was
+            // handled before there was a member to take out. Take it out now.
+            if self
+                .connection_registry
+                .get(pending.connection_id)
+                .is_none()
+            {
+                self.handle_disconnect(pending.connection_id);
+                return Ok(());
+            }
+
             // Build pool info for the response.
             //
             // `host_online` is sourced from the pool's live state. At this
@@ -3012,6 +3027,31 @@ impl MessageHandler {
         }
     }
 
+    /// Forget what this connection asked for, and tell the hosts it asked.
+    /// A yes to someone who is gone would use up their link and put a member
+    /// into the pool whom nobody could ever remove.
+    fn withdraw_join_requests(&self, connection_id: ConnectionId) {
+        let mut withdrawn = Vec::new();
+        self.pending_joins.retain(|key, join| {
+            // The same key may have asked again on a new connection.
+            let gone = join.connection_id == connection_id;
+            if gone {
+                withdrawn.push((key.clone(), join.pool_id));
+            }
+            !gone
+        });
+        for (client_public_key, pool_id) in withdrawn {
+            let host = self
+                .pool_registry
+                .get_pool(pool_id)
+                .and_then(|pool| pool.host_connection_id_snapshot());
+            if let Some(host) = host {
+                let frame = ServerFrame::JoinRequestWithdrawn { client_public_key };
+                let _ = self.send_to_connection(host, &frame);
+            }
+        }
+    }
+
     /// Handle a peer disconnection.
     ///
     /// Behavior depends on whether the disconnecting connection was a
@@ -3044,6 +3084,7 @@ impl MessageHandler {
         self.failed_auth.remove(&connection_id);
         // Clean up any pending PoW challenge issued to this connection.
         self.pending_pow_challenges.remove(&connection_id);
+        self.withdraw_join_requests(connection_id);
 
         let Some((pool_id, peer_id)) = self.pool_registry.unregister_connection(connection_id)
         else {
@@ -4695,6 +4736,81 @@ mod tests {
         (pk_b64, pk, conn, rx)
     }
 
+    /// Whoever asks and hangs up leaves nothing behind: no member, no used link, no open question.
+    #[tokio::test]
+    async fn a_request_ends_with_its_connection() {
+        let mut h = setup_harness();
+        let token_id = [0x41_u8; 16];
+        seed_invitation(&h, token_id, 300, 1);
+        let pool = h.pool_registry.get_pool(h.pool_id).expect("pool");
+        let members = pool.peer_count();
+        let (key, _pk, conn, rx) = waiting_join(&h, 400, token_id);
+        drop(rx);
+        h.handler.connection_registry.unregister(conn);
+        h.handler.handle_disconnect(conn);
+
+        let frames = drain_frames(&mut h.host_rx);
+        assert!(
+            matches!(frames.as_slice(), [Some(ServerFrame::JoinRequestWithdrawn { client_public_key })] if *client_public_key == key),
+            "{frames:?}"
+        );
+        host_answers(&h, &key, true).await;
+        assert_eq!(pool.peer_count(), members);
+
+        let (key, _pk, _conn, mut rx) = waiting_join(&h, 401, token_id);
+        host_answers(&h, &key, true).await;
+        assert!(
+            drain_frames(&mut rx)
+                .iter()
+                .any(|f| matches!(f, Some(ServerFrame::JoinAccepted { .. }))),
+            "the link still works"
+        );
+    }
+
+    /// Asked again on a new connection: the end of the old one takes nothing back.
+    #[tokio::test]
+    async fn a_request_made_again_outlives_the_first_connection() {
+        let mut h = setup_harness();
+        let token_id = [0x42_u8; 16];
+        seed_invitation(&h, token_id, 300, 1);
+        let (key, _pk, first, _rx) = waiting_join(&h, 410, token_id);
+        let second = ConnectionId(411);
+        let mut rx = register_connection(&h.handler, second);
+        h.handler
+            .pending_joins
+            .get_mut(&key)
+            .expect("waiting")
+            .connection_id = second;
+        h.handler.handle_disconnect(first);
+        assert!(drain_frames(&mut h.host_rx).is_empty());
+        host_answers(&h, &key, true).await;
+        assert!(
+            drain_frames(&mut rx)
+                .iter()
+                .any(|f| matches!(f, Some(ServerFrame::JoinAccepted { .. })))
+        );
+    }
+
+    /// The connection ends between the host's yes and the new member's place in the pool.
+    #[tokio::test]
+    async fn nobody_is_admitted_without_a_connection() {
+        let mut h = setup_harness();
+        let token_id = [0x43_u8; 16];
+        seed_invitation(&h, token_id, 300, 1);
+        let pool = h.pool_registry.get_pool(h.pool_id).expect("pool");
+        let members = pool.peer_count();
+        let (key, _pk, conn, _rx) = waiting_join(&h, 420, token_id);
+        h.handler.connection_registry.unregister(conn);
+        host_answers(&h, &key, true).await;
+        assert_eq!(pool.peer_count(), members);
+        assert!(h.pool_registry.get_pool_for_connection(conn).is_none());
+        assert!(
+            !drain_frames(&mut h.host_rx)
+                .iter()
+                .any(|f| matches!(f, Some(ServerFrame::PeerJoined { .. })))
+        );
+    }
+
     /// A link from a pool that was dropped says nothing about the pool made later under its ID.
     #[tokio::test]
     async fn an_old_link_does_not_reach_a_pool_recreated_under_the_same_id() {
@@ -5520,6 +5636,55 @@ mod tests {
                 "{frames:?}"
             );
         }
+    }
+
+    /// A host that comes back hears who is still there. Whoever left meanwhile is not among them.
+    #[tokio::test]
+    async fn a_returning_host_is_told_who_is_there() {
+        let (handler, owner) = claimed_relay();
+        let pool_id = Uuid::now_v7();
+        let sign_in = async |conn: u64| {
+            let (mut rx, nonce) = connect(&handler, conn);
+            let answer = ask(
+                &handler,
+                conn,
+                &mut rx,
+                LOCALHOST,
+                &host_auth(&owner, pool_id, &nonce),
+            )
+            .await;
+            let Some(ServerFrame::HostAuthSuccess { peers, .. }) = answer else {
+                panic!("{answer:?}")
+            };
+            (
+                rx,
+                peers.map(|p| p.into_iter().map(|p| p.display_name).collect::<Vec<_>>()),
+            )
+        };
+
+        let (_first, peers) = sign_in(1).await;
+        assert_eq!(peers, None, "a new pool");
+
+        let pool = handler
+            .pool_registry
+            .get_pool(PoolId(pool_id))
+            .expect("pool");
+        let mut guests = Vec::new();
+        for (conn, name) in [(10, "Alice"), (11, "Bob")] {
+            let (id, pk, _) = fresh_identity();
+            pool.approve_peer(pk);
+            guests.push(register_connection(&handler, ConnectionId(conn)));
+            let now = chrono::Utc::now().timestamp();
+            let frame = build_member_rejoin(&id, pool_id, now, name);
+            dispatch_rejoin(&handler, ConnectionId(conn), &frame).await;
+        }
+
+        handler.handle_disconnect(ConnectionId(1));
+        handler.handle_disconnect(ConnectionId(11));
+        let (_second, peers) = sign_in(2).await;
+        let peers = peers.expect("a pool the relay kept");
+        assert!(peers.contains(&"Alice".to_owned()), "{peers:?}");
+        assert!(!peers.contains(&"Bob".to_owned()), "{peers:?}");
     }
 
     // ── Failed sign-ins ────────────────────────────────────────────────

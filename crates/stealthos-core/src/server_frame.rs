@@ -209,6 +209,11 @@ pub enum ServerFrame {
         /// leaves it out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_message_size: Option<usize>,
+        /// Who is in the pool, when the host comes back to one the relay
+        /// kept. Whoever is not named here left while the host was away.
+        /// Optional like the field above.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peers: Option<Vec<PeerInfo>>,
     },
 
     /// Join request accepted.
@@ -254,6 +259,10 @@ pub enum ServerFrame {
         nonce: String,
         display_name: String,
     },
+
+    /// Whoever asked to join is gone: there is nobody left to answer.
+    /// Clients that predate it ignore the frame.
+    JoinRequestWithdrawn { client_public_key: String },
 
     /// Session resumed with messages the client missed. Clients understand
     /// it, but this relay keeps no messages and never sends it.
@@ -739,6 +748,7 @@ mod tests {
             parsed,
             ServerFrame::HostAuthSuccess {
                 max_message_size: None,
+                peers: None,
                 ..
             }
         ));

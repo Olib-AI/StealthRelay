@@ -13,11 +13,11 @@ Used in [StealthOS](https://www.stealthos.app) - The privacy-focused operating e
 
 ## Overview
 
-StealthRelay is a self-hosted Rust relay server that routes WebSocket messages between [ConnectionPool](https://github.com/Olib-AI/ConnectionPool) peers without ever seeing their content. All application data is end-to-end encrypted using a Noise NK handshake (dual X25519 DH) with ChaCha20-Poly1305 session ciphers - the server handles only opaque blobs.
+StealthRelay is a self-hosted Rust relay server that routes WebSocket messages between [ConnectionPool](https://github.com/Olib-AI/ConnectionPool) peers without ever seeing their content. The apps encrypt everything they send to each other before it reaches the relay (X25519 key agreement, AES-256-GCM) - the server handles only opaque blobs.
 
-The relay operates on a zero-knowledge model: deploy it on your own infrastructure, claim ownership via a one-time QR code, and invite friends through cryptographically signed invitation URLs. The server authenticates hosts with Ed25519 signatures and protects against abuse with adaptive proof-of-work, per-IP rate limiting, and progressive blocking.
+The relay operates on a zero-knowledge model: deploy it on your own infrastructure, claim ownership via a one-time QR code, and invite friends through cryptographically signed invitation URLs. The server authenticates hosts with Ed25519 signatures and protects against abuse with proof-of-work, per-IP rate limiting, and progressive blocking.
 
-Optionally, the relay can also act as a **VPN-like network exit**: pool hosts (and the members they approve) tunnel TCP/UDP traffic through the relay, which opens the upstream sockets and bridges bytes back. The relay's IP becomes the visible exit address. TLS to the destination stays end-to-end (member ↔ destination). Hot-path bytes ride binary WebSocket frames on the same port - no second listener, no special proxy config. Off by default; opt in with `[tunnel] enabled = true`.
+Optionally, the relay can also act as a **VPN-like network exit**: pool hosts (and the members they approve) tunnel TCP/UDP traffic through the relay, which opens the upstream sockets and bridges bytes back. The relay's IP becomes the visible exit address. TLS to the destination stays end-to-end (member ↔ destination). Hot-path bytes ride binary WebSocket frames on the same port - no second listener, no special proxy config. On by default for the host; members use it only once the host allows them. Turn it off with `[tunnel] enabled = false`.
 
 Five Rust crates, `#![forbid(unsafe_code)]` on all of them, 227 unit tests, and 30 E2E tests.
 
@@ -117,8 +117,7 @@ sequenceDiagram
 
 ### Protocol Security
 
-- **Noise NK handshake** - Dual X25519 Diffie-Hellman with HKDF-SHA256 key derivation for forward-secret session establishment
-- **ChaCha20-Poly1305 session cipher** - Authenticated encryption for all application data with automatic symmetric ratchet at 2^20 messages
+- **End-to-end encryption in the apps** - Members agree on keys among themselves (X25519) and encrypt with AES-256-GCM. The relay has no part in it and holds none of the keys
 - **Ed25519 host authentication** - Domain-separated timestamp signatures verified by the relay before pool creation
 - **HMAC invitation tokens** - 256-bit tokens with HKDF derivation and constant-time comparison; one-time use, time-limited, host approval required
 - **Server claiming** - One-time 256-bit QR code shown on the server console, or written to an owner-only file (never the log stream) when that output is being captured; per-IP rate-limited with progressive blocking and recovery key fallback
@@ -129,7 +128,7 @@ sequenceDiagram
 
 ### Anti-Abuse
 
-- **Adaptive proof-of-work** - SHA-256 hashcash with difficulty that scales from 18-bit (~50ms) to 26-bit (~13s) based on request rate
+- **Proof-of-work** - A SHA-256 hashcash of 18 bits (~50ms) before a join request reaches the host
 - **Per-IP rate limiting** - Connection rate, message rate, and failed authentication tracking with IPv6 /48 normalization
 - **Per-connection budget** - Bytes and messages per second for everyone, members of a pool included; a connection above it is slowed down first and closed if it keeps going, without the others noticing
 - **Nothing kept for absent members** - A message goes to who is connected; what waits for a slow reader is limited in bytes
@@ -141,7 +140,7 @@ sequenceDiagram
 
 ### Operations
 
-- **Docker-first deployment** - Multi-stage build producing a minimal Debian image with no shell
+- **Docker-first deployment** - Multi-stage build producing a minimal Debian image
 - **Cloudflare Tunnel support** - Production deployment via `cloudflared` sidecar for TLS termination without managing certificates
 - **Native TLS** - Optional `rustls` with SPKI SHA-256 pin verification for direct TLS termination
 - **Recovery key** - One-time recovery key issued at claim time for server rebinding if the host device is lost
@@ -192,13 +191,7 @@ Invitation tokens are 256-bit secrets derived via HKDF. The relay stores only th
 
 ### Proof-of-Work
 
-Joining peers must solve a SHA-256 hashcash challenge before their request is forwarded to the host. Difficulty scales adaptively:
-
-| Requests/min | Difficulty | Expected Hashes | Solve Time |
-|--------------|------------|-----------------|------------|
-| 0-50         | 18 bits    | ~262k           | ~50ms      |
-| 51-200       | 22 bits    | ~4M             | ~800ms     |
-| 201+         | 26 bits    | ~67M            | ~13s       |
+Joining peers must solve a SHA-256 hashcash challenge of 18 leading zero bits (about 262,000 hashes, ~50ms) before their request is forwarded to the host. At most 16 requests wait for a host at a time, 8 of them through the same invitation.
 
 Challenges include a timestamp to prevent pre-computation and are verified within a time window.
 
@@ -206,8 +199,8 @@ Challenges include a timestamp to prevent pre-computation and are verified withi
 
 | Limit | Default | Scope |
 |-------|---------|-------|
-| Connection rate | 30/min | Per-IP (IPv6 /48 normalized) |
-| Message rate | 60/sec | Per-connection |
+| Messages outside a pool | 500/sec | Per-IP (IPv6 /48 normalized) |
+| Messages | 3000/sec | Per-connection, members of a pool included |
 | Failed auth | 5 attempts | Per-connection, then closed; per-IP, then blocked. The bound host is exempt from the block once it signs in with its key |
 | Block duration | 10 min | Per-IP |
 
@@ -224,28 +217,9 @@ After successful `HostAuth`, the server issues a 32-byte session token for the h
 
 Guest peers also receive a session token at join-approval time. The server stores each guest's token and validates it on every `Forward` frame. All token comparisons use constant-time equality (`subtle::ConstantTimeEq`) to prevent timing side-channels.
 
-### Noise NK Handshake
+### Session Handshake
 
-The handshake follows the Noise NK pattern where the client knows the server's static X25519 public key (obtained via invitation or out-of-band):
-
-```mermaid
-sequenceDiagram
-    participant Client
-    participant Server
-
-    Note over Client: Generate ephemeral X25519 keypair
-    Note over Client: shared_es = X25519(client_ephemeral_sk, server_static_pk)
-    Client->>Server: client_ephemeral_pk, client_ed25519_pk, timestamp, signature
-
-    Note over Server: Generate ephemeral X25519 keypair
-    Note over Server: shared_ee = X25519(server_ephemeral_sk, client_ephemeral_pk)
-    Server->>Client: server_ephemeral_pk, timestamp, signature
-
-    Note over Client,Server: ikm = shared_es || shared_ee
-    Note over Client,Server: session_keys = HKDF-SHA256(ikm, salt, info, 96)
-```
-
-This provides forward secrecy via ephemeral keys, server authentication via the static key (NK pattern), and client authentication via Ed25519 signature over the handshake transcript. All ephemeral secrets are zeroized after key derivation.
+The protocol also has a Noise NK style handshake between a client and the relay (`handshake_init` / `server_hello`: X25519, HKDF-SHA256, Ed25519 signatures). It is optional, the StealthOS app does not use it, and the relay does not encrypt frames with its keys. What protects the connection to the relay is TLS, and what protects the content from the relay is the encryption between the apps.
 
 ### Display Name Sanitization
 
@@ -260,19 +234,20 @@ All display names received from clients are sanitized before logging or storage:
 | Message routing metadata | Yes | Who sends to whom, when, message type |
 | Message sizes and timing | Yes | Inherent in transport |
 | Pool membership | Yes | Required for pool management |
-| **Message content** | **No** | E2E encrypted (ChaCha20-Poly1305) |
+| **Message content** | **No** | E2E encrypted by the apps (AES-256-GCM) |
 | **Chat text** | **No** | Inside encrypted payload |
 | **Game moves** | **No** | Inside encrypted payload |
 | **Shared files** | **No** | Inside encrypted payload |
 | **Pool codes** | **No** | Only HMAC commitments stored |
 | **Invitation secrets** | **No** | Only HMAC commitments stored |
 
+This is how StealthOS 1.5 and later work. A pool with a member on an older version runs without the pool-wide encryption layer, and the app warns about it.
+
 ### Container Hardening
 
 - Non-root user (`stealthos`)
 - Read-only filesystem
 - All Linux capabilities dropped (`--cap-drop ALL`)
-- No shell in the image
 - `no-new-privileges` security option
 - 256 MB memory limit
 - tmpfs for `/tmp` with `noexec,nosuid`
@@ -477,7 +452,7 @@ See [`config/default.toml`](config/default.toml) for the annotated configuration
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `rate_limit.connections_per_minute` | `30` | Maximum new connections per IP per minute |
+| `rate_limit.connections_per_minute` | `30` | Read, but not applied yet: nothing limits how often an address connects. `server.max_connections` limits how many are open |
 | `rate_limit.messages_per_second` | `500` | Maximum messages per second from one IP outside a pool: claiming, signing in, asking to join |
 | `rate_limit.connection_messages_per_second` | `3000` | Messages per second one connection may send, members of a pool included. Whoever sends more is read more slowly, and disconnected after going over for 30 seconds; nobody else is affected. The tunnel gets eight times as much and is only slowed. `0` for no limit |
 | `rate_limit.connection_bytes_per_second` | `8388608` | The same in bytes (8 MiB). A video call with 15 others takes about 2.5 MB |

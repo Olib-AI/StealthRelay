@@ -118,7 +118,8 @@ format = "json"
 # Rate Limiting — abuse prevention
 # ----------------------------------------------------------------------------
 [rate_limit]
-# Maximum new connections per IP per minute.
+# Maximum new connections per IP per minute. Read, but not applied yet:
+# server.max_connections limits how many are open.
 connections_per_minute = 30
 
 # Maximum messages per second from one IP outside a pool: claiming, signing
